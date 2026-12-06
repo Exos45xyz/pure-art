@@ -1390,11 +1390,15 @@ export function createUI(app) {
   // Record opens the record window, where the frame is chosen and an image or a video is made.
   const share = section('Share', h('div', { class: 'actions' }, record, copy));
 
+  // The glass comes right under the library: choose the shape, then move the particles inside it. So it
+  // leaves Fine-tune's Glass rows.
+  const shape = section('Shape', field(byKey('shape'), true));
+
   const tuneGroups = [...new Set(controls.map((c) => c.group))].filter((g) => g !== 'Colour' && g !== 'Output' && g !== 'Lights');
   const tune = h('div', { class: 'tune', id: 'fine-tune' }, tuneGroups.map((group) =>
     h('section', {},
       h('h3', { class: 'micro' }, group),
-      h('div', { class: 'rows' }, controls.filter((c) => c.group === group && !c.hidden).map((c) => field(c))))));
+      h('div', { class: 'rows' }, controls.filter((c) => c.group === group && !c.hidden && c.key !== 'shape').map((c) => field(c))))));
   // Fine-tune is always open: every other control, under its own title after the everyday ones.
   const tuneSection = section('Fine-tune', tune);
   tuneSection.classList.add('tune-section');
@@ -1511,7 +1515,7 @@ export function createUI(app) {
   // On a phone the sheet is the page's foot, so the studio's credit closes it, centred (style.css shows it
   // there and hides the page's own).
   const sheetCredit = h('div', { class: 'sheet-credit' }, document.querySelector('.credit .designed').cloneNode(true));
-  panel.append(grabber, head, quick, librarySection, look, colour, lights, share, tuneSection,
+  panel.append(grabber, head, quick, librarySection, shape, look, colour, lights, share, tuneSection,
     h('p', { class: 'micro keys' }, 'Space pause · R randomize · H hide'), sheetCredit);
   fields.forEach((f) => f.sync());
   refresh();
