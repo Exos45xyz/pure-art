@@ -20,6 +20,8 @@
     <meta name="twitter:image" content="https://pureart-xyz.vercel.app/og.png?v=2" />
     <link rel="icon" href="/favicon.png" type="image/png" sizes="64x64" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- Laid over a page (?embed&bare): no loading screen, the page shows its own until the smoke is ready -->
+    <script>if (/[?&]bare\b/.test(location.search)) document.documentElement.classList.add('bare');</script>
   </head>
   <body>
     <!-- Loading: in the page itself, so it is there from the first paint. The name, its dragon flying

@@ -18,6 +18,8 @@ function fillTo(value, ms) {
 }
 
 export function step(name) {
+  // Laid over a page (?embed&bare), the page shows the loading: it hears each step.
+  if (/[?&]bare\b/.test(location.search)) parent.postMessage({ pureArt: 'progress', step: name }, '*');
   const next = order[order.indexOf(name) + 1];
   if (next) return fillTo(marks[next] - 0.02, 2400);
   // Ready: the bar fills, then the loader leaves. A background tab may never end the transition.

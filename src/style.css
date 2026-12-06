@@ -664,7 +664,7 @@ canvas:active { cursor: grabbing; }
 }
 .orb-pearl .orb-fill { background: linear-gradient(142deg, rgb(247, 244, 249), rgb(249, 248, 251) 17%, rgb(240, 238, 245) 33%, rgb(223, 218, 236) 50%, rgb(202, 193, 227) 67%, rgb(171, 162, 202) 83%, rgb(134, 125, 166)); }
 .orb-split { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.12); }
-/* The cube's edges in Fine-tune (ui.js edgeField): white, yours, off, as small orbs in their row */
+/* The cube's edges in Fine-tune (ui.js discField): white, yours, off, as small orbs in their row */
 .edge-orbs { position: relative; display: flex; align-items: center; gap: 12px; padding-left: 4px; }
 .orb-edge { width: 16px; height: 16px; }
 .orb-edge-colour .orb-fill { background: var(--edge, #8ab4ff); }
@@ -932,9 +932,89 @@ canvas:active { cursor: grabbing; }
 }
 .no-webgl .panel, .no-webgl .brand, .no-webgl canvas { display: none; }
 
+/* ---- Library (library.js, ui.js) ---------------------------------------------------------------- */
+
+/* Whole scenes as small pictures, four to a row, their names under them. The one on screen has a ring. */
+.scenes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 6px; }
+.scene-slot { position: relative; min-width: 0; }
+.scene { display: grid; gap: 5px; width: 100%; text-align: center; color: var(--muted); transition: transform 160ms var(--ease-pill), opacity 200ms ease; }
+.scene:active { transform: scale(0.97); }
+.scene:disabled { opacity: 0.4; cursor: default; }
+.scene-picture { position: relative; display: grid; place-items: center; aspect-ratio: 1; border-radius: 8px; overflow: hidden; background: #000; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); }
+.scene-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.scene-picture::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); transition: box-shadow 140ms ease; }
+.scene-slot.on .scene-picture::after { box-shadow: inset 0 0 0 1.5px var(--strong); }
+.scene-slot.on .scene { color: var(--strong); }
+.scene-add .scene-picture { background: transparent; color: var(--strong); }
+.scene-name { display: block; min-width: 0; font: 400 11px/1.2 var(--sans); text-transform: lowercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scene-field { width: 100%; border: 0; padding: 0; outline: none; background: transparent; color: var(--strong); text-align: center; user-select: text; -webkit-user-select: text; }
+.scene-remove { position: absolute; top: 4px; right: 4px; width: 16px; height: 16px; border-radius: 50%; background: rgba(0, 0, 0, 0.7); color: var(--strong); font: 400 12px/16px var(--sans); text-align: center; opacity: 0; transition: opacity 140ms ease; }
+.scene-slot:hover .scene-remove, .scene-slot.on .scene-remove, .scene-remove:focus-visible { opacity: 1; }
+@media (hover: hover) and (pointer: fine) { .scene:hover:not(:disabled) { color: var(--strong); } }
+
+/* ---- Lights (light.js, ui.js) ------------------------------------------------------------------- */
+
+/* In the panel: the icon wears the light's colour, and a light that is off rests */
+.chip-light .look-icon { color: var(--light, currentColor); }
+.chip-light[aria-pressed='true'] .look-icon { color: inherit; }
+.chip-light.off { opacity: 0.45; }
+.chip-light span { font-variant-numeric: tabular-nums; }
+.light-actions { margin-top: 4px; }
+.rows > [hidden], .rows[hidden], .light-actions[hidden] { display: none; }
+
+/* In the scene, over the canvas (the page draws them, so no file shows them): a dark disc with a ring in the
+   light's colour and its number, and a hairline around the chosen one. --near: a little larger the nearer. */
+.lights { position: fixed; inset: 0; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 200ms ease, visibility 0s linear 200ms; }
+.ready .lights.show { opacity: 1; visibility: visible; transition: opacity 200ms ease; }
+.ready .lights.away { opacity: 0; }
+.light-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+.light-lines path { fill: none; stroke: rgba(255, 255, 255, 0.3); stroke-width: 1; stroke-dasharray: 2 4; stroke-linecap: round; }
+.light-handle {
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  cursor: grab;
+  touch-action: none;
+  pointer-events: auto;
+}
+.light-handle[hidden] { display: none; }
+/* Easy to catch: the press reaches past the disc, further for a finger. */
+.light-handle::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; }
+@media (pointer: coarse) { .light-handle::after { inset: -12px; } }
+.light-disc, .light-ring { position: absolute; border-radius: 50%; transform: scale(var(--near, 1)); transition: transform 200ms var(--ease-out), background-color 140ms ease, border-color 140ms ease, opacity 140ms ease; }
+.light-disc {
+  inset: 3px;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--light, #f2f2f2);
+  background: rgba(12, 12, 12, 0.82);
+}
+.light-disc b { font: 600 9px/1 var(--display); font-stretch: 112%; color: #fff; font-variant-numeric: tabular-nums; transition: color 140ms ease; }
+.light-ring { inset: -1px; border: 1px solid rgba(255, 255, 255, 0.28); }
+.light-handle.chosen .light-ring { border-color: rgba(255, 255, 255, 0.85); }
+/* Behind the glass's middle: the ring is dashed */
+.light-handle.behind .light-ring { border-style: dashed; }
+.light-handle.off .light-disc { opacity: 0.5; }
+/* What a spot looks at: a small open ring with a point in it */
+.light-handle.aim { left: -11px; top: -11px; width: 22px; height: 22px; }
+.light-handle.aim .light-ring { inset: 4px; background: radial-gradient(circle, var(--light, #f2f2f2) 1.5px, rgba(12, 12, 12, 0.7) 2px); border-color: rgba(255, 255, 255, 0.7); }
+@media (hover: hover) and (pointer: fine) {
+  .light-handle:hover .light-ring { transform: scale(calc(var(--near, 1) * 1.16)); border-color: rgba(255, 255, 255, 0.85); }
+}
+.light-handle.dragging { cursor: grabbing; }
+.light-handle.dragging .light-ring { transform: scale(calc(var(--near, 1) * 1.28)); border-color: #fff; }
+.light-handle.dragging .light-disc { background: var(--light, #f2f2f2); }
+.light-handle.dragging .light-disc b { color: #0b0b0b; }
+.light-handle:focus-visible { outline-offset: 5px; border-radius: 50%; }
+.rendering .lights, .embed .lights { display: none; }
+@media (prefers-reduced-motion: reduce) { .light-disc, .light-ring { transition: none; } }
+
 /* ---- Embedded (?embed): the smoke alone in someone's page (main.js) ----------------------------- */
 
-.embed .panel, .embed .reopen, .embed .brand, .embed .credit, .embed .foot, .embed .toast, .embed .tip { display: none !important; }
+.bare .loader, .bare .brand, .bare .credit, .bare .foot, .embed .panel, .embed .reopen, .embed .brand, .embed .credit, .embed .foot, .embed .toast, .embed .tip { display: none !important; }
 /* A vertical swipe scrolls their page; a sideways drag turns the cube */
 .embed canvas { touch-action: pan-y; }
 .embed-credit { position: fixed; right: 12px; bottom: 10px; z-index: 2; opacity: 0.6; transition: opacity 200ms ease; }

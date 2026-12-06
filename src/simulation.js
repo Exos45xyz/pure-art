@@ -4,10 +4,11 @@ import {
 } from 'three';
 import { GPUComputationRenderer } from 'three/addons/misc/GPUComputationRenderer.js';
 import { compileAhead } from './compile.js';
+import { glassGlsl, shapeIndex } from './glass.js';
 import { hash, noise } from './glsl.js';
 
 // The smoke lives on the GPU: one texel per grain, in two textures.
-// position = xyz inside the cube (-1..1) and w = age (0 at birth, 1 at death)
+// position = xyz inside the glass (the cube is -1..1) and w = age (0 at birth, 1 at death)
 // velocity = xyz and w = a fixed random seed
 // dye = the grain's place on the image's colour map, as two angles: (cos, sin) of hue and of light
 
@@ -36,10 +37,10 @@ uniform float uEnergy;
 uniform float uHold;
 uniform vec3 uTowardCamera;
 vec3 centre(float k, float t) {
-  return 0.6 * vec3(
+  return insideGlass(0.6 * vec3(
     sin(t * (0.53 + 0.17 * k) + k * 2.1) * cos(t * 0.21 + k),
     sin(t * (0.41 + 0.13 * k) + k * 4.3),
-    cos(t * (0.47 + 0.11 * k) + k * 1.7));
+    cos(t * (0.47 + 0.11 * k) + k * 1.7)));
 }
 float body(float seed) { return floor(fract(seed * 7.13) * 2.0); }
 `;
@@ -61,9 +62,16 @@ uniform float uSource;
 uniform vec3 uRayOrigin;
 uniform vec3 uRayDirection;
 uniform vec3 uStir;
+uniform float uMagnet;
+uniform float uRepel;
+uniform vec3 uMagnetAt;
+uniform vec3 uMagnetAlong;
+uniform float uIntro;
+uniform vec3 uHeart;
 
 ${noise}
 ${hash}
+${glassGlsl}
 ${holes}
 ${bodies}
 ${rebounding}
@@ -89,11 +97,13 @@ void main() {
   float t = uTime;
 
   // Distance to the nearest face, and which way that face is.
-  vec3 a = abs(p);
-  vec3 gaps = 1.0 - a;
-  float d = min(gaps.x, min(gaps.y, gaps.z));
-  vec3 gradD = gaps.x <= gaps.y && gaps.x <= gaps.z ? vec3(-sign(p.x), 0.0, 0.0)
-             : gaps.y <= gaps.z ? vec3(0.0, -sign(p.y), 0.0) : vec3(0.0, 0.0, -sign(p.z));
+  vec4 nearest = nearestWall(p);
+  float d = nearest.w;
+  vec3 gradD = -nearest.xyz;
+  // The side glass and the lid, for the twist and the plume. Only the cube has them apart: the triangle's
+  // sides are its roof too, and the sphere is one wall.
+  float sideGap = uShape < 0.5 ? 1.0 - max(abs(p.x), abs(p.z)) : d;
+  float lidGap = uShape < 0.5 ? 1.0 - p.y : d;
   // Sealed glass (escape 0) skips the holes entirely: one noise less for every grain, every frame.
   float open = d < 0.0 ? 1.0 : uEscape < 0.001 ? 0.0 : openness(p, t);
   const float W = 0.35;
@@ -128,7 +138,7 @@ void main() {
     // whole shape scales up (swell > 0) or down (swell < 0) and fills the cube instead of going hollow.
     // The glass holds it at the faces. Then the whole mass drifts up or down and turns in the picture.
     vec3 fromMiddle = p - c * 0.4;
-    float atGlass = smoothstep(0.85, 1.0, max(a.x, max(a.y, a.z)));
+    float atGlass = smoothstep(0.85, 1.0, 1.0 - d);
     // Squeezing needs more force than swelling: a compact mass's own turbulence pushes it back out.
     float gain = uSwell > 0.0 ? 0.6 * (1.0 - atGlass) : 1.2;
     target += fromMiddle * uSwell * uPulse * gain;
@@ -140,11 +150,11 @@ void main() {
   // way below the middle, so the strands wind into a helix. A layer turns as a whole, so nothing bunches
   // up; next to the side glass the turn fades out (the same ramp as the flow) and the bounce takes over.
   // Off (0), not a grain moves differently.
-  if (uTwist > 0.001) target += vec3(-p.z, 0.0, p.x) * p.y * ramp(min(gaps.x, gaps.z) / W) * uTwist * (0.6 + 1.2 * uSpeed);
+  if (uTwist > 0.001) target += vec3(-p.z, 0.0, p.x) * p.y * ramp(sideGap / W) * uTwist * (0.6 + 1.2 * uSpeed);
 
   // Sources shape the current: a plume rises and pools under the lid, a core breathes outward.
   float inside = step(0.0, d);
-  if (uSource > 0.5 && uSource < 1.5) target.y += 0.55 * uSpeed * mix(1.0, smoothstep(0.0, W, 1.0 - p.y), inside * (1.0 - open));
+  if (uSource > 0.5 && uSource < 1.5) target.y += 0.55 * uSpeed * mix(1.0, smoothstep(0.0, W, lidGap), inside * (1.0 - open));
   if (uSource > 1.5) target += normalize(p + 1e-4) * 0.4 * uSpeed * (1.0 - smoothstep(0.0, 0.9, length(p)));
   // Smoke that got out drifts up and away.
   target.y += (1.0 - inside) * 0.2;
@@ -153,6 +163,36 @@ void main() {
   vec3 q = p - uRayOrigin;
   vec3 across = q - uRayDirection * dot(q, uRayDirection);
   target += uStir * exp(-dot(across, across) * 16.0);
+
+  // The magnet draws the smoke to the line under the pointer, circling a little as it comes in. Within a
+  // third of a unit of it the smoke is free, so a body forms there and goes on folding instead of collapsing
+  // to a thread; and no two grains feel it the same, so some always keep to the dance. It is one more current
+  // among the others: the breath and the swirls keep working through it. Off (0), not a grain moves
+  // differently.
+  float held = 0.0;
+  if (uMagnet > 0.001) {
+    vec3 toMagnet = uMagnetAt - p;
+    float deep = dot(toMagnet, uMagnetAlong);
+    vec3 flat_ = toMagnet - uMagnetAlong * deep;
+    float r2 = dot(flat_, flat_);
+    float feel = uMagnet * mix(0.3, 1.0, fract(vel.w * 13.7));
+    float pull = feel * 5.4 / (r2 + 0.24) * exp(-r2 * 0.12) * smoothstep(0.015, 0.3, r2);
+    target += flat_ * pull + cross(uMagnetAlong, flat_) * pull * 0.3;
+    // Along the line it only leans to the middle, so the body stays round.
+    target += uMagnetAlong * deep * feel * 0.4 * exp(-r2 * 1.5) * smoothstep(0.1, 0.8, abs(deep));
+    // How much it has hold of this grain: it answers the hand quicker than the smoke's own pace.
+    held = feel * exp(-r2 * 0.3);
+  }
+  // And over the glass it can push instead: only the smoke close to the line gives way, straight out from it,
+  // into a ring around the pointer. The rest never notices.
+  if (uRepel > 0.001) {
+    vec3 away = p - uMagnetAt;
+    away -= uMagnetAlong * dot(away, uMagnetAlong);
+    float r2 = dot(away, away);
+    float near = exp(-r2 * 17.0);
+    target += away / (sqrt(r2) + 0.03) * uRepel * 5.6 * near * mix(0.45, 1.0, fract(vel.w * 13.7));
+    held = max(held, uRepel * near);
+  }
 
   // What the current and the breath ask for, before the glass shapes it (rebound starts from this).
   vec3 thrown = target;
@@ -204,15 +244,25 @@ void main() {
   if (uMotion > 0.5) {
     if (uGather > 0.001 || uPulse > 0.001) {
       vec3 fromMiddle = p - centre(body(vel.w), t) * 0.4;
-      float atGlass = smoothstep(0.85, 1.0, max(a.x, max(a.y, a.z)));
+      float atGlass = smoothstep(0.85, 1.0, 1.0 - d);
       float eased = uSwell > 0.0 ? 0.6 * (1.0 - atGlass) : 1.2;
       float thrownHard = (uSwell > 0.0 ? 0.6 : 1.2) * (1.0 + 5.0 * uRebound);
-      thrown += fromMiddle * uSwell * uPulse * (thrownHard - eased);
+      // What the magnet holds is thrown less.
+      thrown += fromMiddle * uSwell * uPulse * (thrownHard - eased) * (1.0 - 0.75 * held);
     }
-    next = mix(vel.xyz, thrown, pos.w < 0.015 ? 1.0 : 1.0 - exp(-uDt * 3.0));
+    next = mix(vel.xyz, thrown, pos.w < 0.015 ? 1.0 : 1.0 - exp(-uDt * (3.0 + 8.0 * held)));
     float hit = dot(next, outward);
     if (d < 0.04 && hit > 0.0 && sealed > 0.5) next -= outward * hit * 2.0;
   }
+  // The release (see step): held still at the heart (1), then let go (2), each straight out from it, a few
+  // very fast, most less so, so the front runs ahead of the body that follows.
+  if (uIntro > 1.5) {
+    vec3 h = hash33(vec3(gl_FragCoord.xy, 11.3));
+    vec3 out_ = normalize(p - uHeart + (h - 0.5) * 1e-3);
+    // Along a score of jets more than between them.
+    float jet = pow(abs(sin(dot(out_, vec3(5.1, 3.3, 4.2)) * 2.2) * sin(dot(out_, vec3(-3.7, 6.1, 2.9)) * 1.9)), 3.0);
+    next = out_ * mix(1.8, 11.0, pow(h.x, 1.5)) * (0.7 + 1.5 * jet) + cross(vec3(0.0, 1.0, 0.0), out_) * (h.y - 0.3) * 1.6;
+  } else if (uIntro > 0.5) next = vec3(0.0);
   gl_FragColor = vec4(next, vel.w);
 }
 `;
@@ -222,19 +272,24 @@ uniform float uTime;
 uniform float uDt;
 uniform float uSource;
 uniform float uSpread;
+uniform float uReseat;
+uniform float uIntro;
+uniform float uHeartSize;
+uniform vec3 uHeart;
 
 ${noise}
 ${hash}
+${glassGlsl}
 ${holes}
 ${bodies}
 
-// Four sources wander slowly through the cube. Grains are born around them, so the flow has
+// Four sources wander slowly through the glass. Grains are born around them, so the flow has
 // dense shapes to stretch into ribbons and sheets, with dark air in between.
 vec3 emitter(float k, float t) {
-  return 0.6 * vec3(
+  return insideGlass(0.6 * vec3(
     sin(t * (0.11 + 0.031 * k) + k * 2.1),
     sin(t * (0.083 + 0.024 * k) + k * 4.3),
-    cos(t * (0.097 + 0.019 * k) + k * 1.7));
+    cos(t * (0.097 + 0.019 * k) + k * 1.7)));
 }
 
 vec3 ball(vec3 h) {
@@ -242,11 +297,18 @@ vec3 ball(vec3 h) {
   return d * pow(h.x, 0.4);
 }
 
+// The same, evenly all round (ball leans to the corners of a cube: fine for a cloud, not for a bright point).
+vec3 round_(vec3 h) {
+  float z = h.y * 2.0 - 1.0;
+  float a = h.z * 6.2831853;
+  return vec3(sqrt(1.0 - z * z) * cos(a), z, sqrt(1.0 - z * z) * sin(a)) * pow(h.x, 0.4);
+}
+
 vec3 spawn(float seed) {
   vec3 base = vec3(gl_FragCoord.xy, mod(uTime, 977.0) * 61.0 + seed * 97.0);
   vec3 h = hash33(base);
   if (uSource < 0.5) {
-    if (seed < 0.05) return (h * 2.0 - 1.0) * 0.95;
+    if (seed < 0.05) return uShape < 0.5 ? (h * 2.0 - 1.0) * 0.95 : anywhereInGlass(h);
     if (uGather > 0.001) return centre(body(seed), uTime) + ball(h) * (0.16 + 0.3 * uSpread);
     float k = floor(hash13(base + 5.3) * 4.0);
     return emitter(k, uTime) + ball(h) * (0.16 + 0.3 * uSpread);
@@ -254,7 +316,7 @@ vec3 spawn(float seed) {
   if (uSource < 1.5) {
     float r = sqrt(h.x) * 0.28;
     float angle = h.y * 6.2831853;
-    return vec3(cos(angle) * r, -0.9 + h.z * 0.12, sin(angle) * r);
+    return vec3(cos(angle) * r, floorOfGlass() + h.z * 0.12, sin(angle) * r);
   }
   return ball(h) * 0.24;
 }
@@ -269,25 +331,40 @@ void main() {
   vec3 p = pos.xyz + vel.xyz * uDt;
 
   // A grain only leaves through an open hole; elsewhere the glass holds it.
-  float before = max(abs(pos.x), max(abs(pos.y), abs(pos.z)));
-  float reach = max(abs(p.x), max(abs(p.y), abs(p.z)));
+  float before = reachOf(pos.xyz);
+  float reach = reachOf(p);
   if (before < 1.0 && reach >= 0.995 && (uEscape < 0.001 || openness(p, uTime) < 0.5)) {
     // Bounce off the glass instead of sticking to it.
-    vec3 over = max(abs(p) - 0.985, 0.0);
-    p -= sign(p) * over * 2.0;
-    reach = max(abs(p.x), max(abs(p.y), abs(p.z)));
+    if (uShape < 0.5) {
+      vec3 over = max(abs(p) - 0.985, 0.0);
+      p -= sign(p) * over * 2.0;
+    } else {
+      p = offWalls(p, 0.015, 2.0);
+    }
+    reach = reachOf(p);
   }
   // With escape at zero the glass is sealed: whatever the speed, nothing ends up outside.
   if (uEscape < 0.001 && before < 1.0) {
-    p = clamp(p, -0.995, 0.995);
+    // Twice past the cube: a pyramid's sharp corners can push a grain from one wall through the next.
+    p = uShape < 0.5 ? clamp(p, -0.995, 0.995) : offWalls(offWalls(p, 0.005, 1.0), 0.005, 1.0);
     reach = min(reach, 0.995);
   }
 
-  // Smoke that got out fades three times faster.
+  // Smoke that got out fades three times faster. When the glass changes shape (uReseat, one step), the
+  // grains the new glass leaves outside are born again inside it.
   float age = pos.w + uDt / life * (1.0 + 2.5 * step(1.0, reach));
-  if (age >= 1.0 || reach > 2.5) {
+  if (age >= 1.0 || reach > 2.5 || (uReseat > 0.5 && reach >= 1.0)) {
     p = spawn(seed);
+    if (uShape > 0.5) p = offWalls(offWalls(p, 0.02, 1.0), 0.02, 1.0);
     age = 0.0;
+  }
+  // Held at the heart before the release: a small ball, trembling, each grain somewhere in the middle of its
+  // life, so it shows at once and they don't all die together.
+  if (uIntro > 0.5 && uIntro < 1.5) {
+    vec3 h = hash33(vec3(gl_FragCoord.xy, 3.7));
+    vec3 tremble = hash33(vec3(gl_FragCoord.yx, uTime * 60.0));
+    p = uHeart + (round_(h) * 0.8 + round_(tremble) * 0.3) * uHeartSize;
+    age = mix(0.26, 0.6, hash13(vec3(gl_FragCoord.xy, 7.9)));
   }
   gl_FragColor = vec4(p, age);
 }
@@ -390,10 +467,17 @@ export function createSimulation(renderer, size) {
     uHold: { value: 1 },
     uTowardCamera: { value: new Vector3(0, 0, 1) },
     uEscape: { value: 0 },
+    uShape: { value: 0 },
     uSource: { value: 0 },
     uRayOrigin: { value: new Vector3(0, 0, 100) },
     uRayDirection: { value: new Vector3(0, 0, -1) },
     uStir: { value: new Vector3() },
+    uMagnet: { value: 0 },
+    uRepel: { value: 0 },
+    uMagnetAt: { value: new Vector3() },
+    uMagnetAlong: { value: new Vector3(0, 0, -1) },
+    uIntro: { value: 0 },
+    uHeart: { value: new Vector3() },
   });
   Object.assign(position.material.uniforms, {
     uTime: { value: 0 },
@@ -408,6 +492,11 @@ export function createSimulation(renderer, size) {
     uEnergy: { value: 1 },
     uTowardCamera: { value: new Vector3(0, 0, 1) },
     uEscape: { value: 0 },
+    uShape: { value: 0 },
+    uReseat: { value: 0 },
+    uIntro: { value: 0 },
+    uHeart: { value: new Vector3() },
+    uHeartSize: { value: 0.02 },
   });
 
   const error = gpu.init();
@@ -505,7 +594,8 @@ export function createSimulation(renderer, size) {
   return {
     size,
     count: size * size,
-    // live: the eased control values. stir: { origin, direction, velocity } in cube space.
+    // live: the eased control values. stir: { origin, direction, velocity } of the pointer in cube space, and
+    // the magnet there ({ magnet, at, along }: how strong, a point on its line, the line's way).
     // breath: the measured breath at this moment ({ swell, drift, swirl, energy }), scaled by live.pulse.
     step(dt, live, source, stir, breath = null, towardCamera = null) {
       const speed = 0.06 + live.flow * 0.62;
@@ -532,16 +622,38 @@ export function createSimulation(renderer, size) {
       }
       if (towardCamera) vu.uTowardCamera.value.copy(towardCamera);
       vu.uEscape.value = pu.uEscape.value = live.escape;
+      const shape = shapeIndex(live.shape);
+      // A new glass, or a new simulation inside one: for one step, grains left outside are born inside.
+      pu.uReseat.value = shape === pu.uShape.value ? 0 : 1;
+      vu.uShape.value = pu.uShape.value = shape;
       if (stir) {
         vu.uRayOrigin.value.copy(stir.origin);
         vu.uRayDirection.value.copy(stir.direction);
         vu.uStir.value.copy(stir.velocity);
+        vu.uMagnet.value = stir.magnet;
+        vu.uRepel.value = stir.repel;
+        vu.uMagnetAt.value.copy(stir.at);
+        vu.uMagnetAlong.value.copy(stir.along);
+      } else {
+        // No hand: the last stroke must not keep stirring or pulling (a recording passes none).
+        vu.uStir.value.set(0, 0, 0);
+        vu.uMagnet.value = vu.uRepel.value = 0;
       }
       measureColours(time);
       du.tCdf.value = curve.texture;
       gpu.compute();
       du.uSnap.value = 0;
+      if (vu.uIntro.value > 1.5) vu.uIntro.value = pu.uIntro.value = 0;
     },
+    // The release, for a page that opens with it (main.js): hold keeps every grain in a ball this big at the
+    // heart of the glass; letGo throws them out of it on the next step, and the smoke carries on from there.
+    hold(heart, size) {
+      vu.uIntro.value = pu.uIntro.value = 1;
+      vu.uHeart.value.copy(heart);
+      pu.uHeart.value.copy(heart);
+      pu.uHeartSize.value = size;
+    },
+    letGo() { vu.uIntro.value = pu.uIntro.value = 2; },
     // Every pass a step draws, compiled ahead (compile.js): nothing is drawn and nothing moves on.
     compile() {
       return compileAhead(renderer, () => {
@@ -557,7 +669,14 @@ export function createSimulation(renderer, size) {
       gpu.renderTexture(other.velocities, gpu.getCurrentRenderTarget(velocity));
       gpu.renderTexture(other.dyes, gpu.getCurrentRenderTarget(dye));
       time = other.time;
+      vu.uShape.value = pu.uShape.value = other.shape;
+      // The grains bring their colours: they drift on from them, instead of all taking their places at once.
+      du.uSnap.value = other.snap;
     },
+    // Whether the next step puts every grain's colour in its place at once (only a new simulation's first).
+    get snap() { return du.uSnap.value; },
+    // Which glass the grains are in (uShape), so a copy starts in the same one.
+    get shape() { return pu.uShape.value; },
     get positionTarget() {
       return gpu.getCurrentRenderTarget(position);
     },

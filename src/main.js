@@ -12,9 +12,11 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 
 import { compileAhead } from './compile.js';
 import { RAMP, createCube } from './cube.js';
+import { MOST_SIDES, glasses, rimOf, shapeIndex } from './glass.js';
 import { GradeShader } from './grade.js';
 import { createSimulation } from './simulation.js';
-import { beatPeriod, breathAt, clipLooks, isGradient, readGradient, readHash, rgbAt, spinRate, timeScale, writeHash } from './settings.js';
+import { beatPeriod, breathAt, clipLooks, controls, isGradient, linkOf, lookOf, readGradient, readHash, readLink, readRig, rgbAt, spinRate, timeScale, writeHash } from './settings.js';
+import { createLightHandles, createRig } from './light.js';
 import { createLighting, createSmoke } from './smoke.js';
 import { createUI } from './ui.js';
 import { createView } from './view.js';
@@ -45,13 +47,17 @@ const accumulate = renderer.extensions.has('EXT_color_buffer_float') && renderer
 
 // Opening a link opens the look it holds; reloading the page starts again from the original look. (The address bar
 // keeps a link to the look on screen as you go, so the look can still be shared.)
-if (performance.getEntriesByType('navigation')[0]?.type === 'reload') history.replaceState(null, '', location.pathname + location.search);
-const state = readHash();
+// Embedded, the link is the page's own: a reload keeps it.
 // ?embed: the smoke alone, for a page of your own (README › Embed it): no panel, title or credit lines,
 // the wheel and a vertical swipe left to the page, and a small link back here (with the look it shows).
-const embedded = new URLSearchParams(location.search).has('embed');
-if (embedded) {
-  document.body.classList.add('embed');
+// &bare: nothing but the smoke on pure black, to lay over a page that tells it where the pointer is (README).
+const asked = new URLSearchParams(location.search);
+const embedded = asked.has('embed');
+const bare = embedded && asked.has('bare');
+if (!embedded && performance.getEntriesByType('navigation')[0]?.type === 'reload') history.replaceState(null, '', location.pathname + location.search);
+const state = readHash();
+if (embedded) document.body.classList.add('embed');
+if (embedded && !bare) {
   const back = document.createElement('a');
   back.className = 'embed-credit micro out';
   back.href = `${location.origin}/${location.hash}`;
@@ -62,6 +68,9 @@ if (embedded) {
 }
 // Phones start light. Computers start at a million grains and step down if they can't keep up.
 state.particles = coarse ? 256 : 1024;
+// &grains=708: how many to start with, for a frame that needs fewer (a computer's only; a phone stays light).
+const askedGrains = Number(asked.get('grains'));
+if (embedded && !coarse && controls.find((c) => c.key === 'particles').options.some(([n]) => n === askedGrains)) state.particles = askedGrains;
 let qualityCheck = coarse ? null : { frames: 0, time: 0 };
 // Reduced motion: no turning camera and no breathing blasts unless a shared link asks for them.
 if (reducedMotion() && !location.hash.includes('spin=')) state.spin = 0;
@@ -69,16 +78,49 @@ if (reducedMotion() && !location.hash.includes('pulse=')) state.pulse = 0;
 
 // The shaders read eased copies of the sliders, so every change glides instead of jumping.
 const live = { ...state, colourMix: 0 };
-const eased = ['flow', 'turbulence', 'twist', 'spread', 'gather', 'pulse', 'escape', 'rebound', 'beat', 'speed', 'brightness', 'shadows', 'glow', 'film', 'grain', 'blur', 'focus', 'spin'];
+const eased = ['flow', 'turbulence', 'twist', 'spread', 'gather', 'pulse', 'escape', 'rebound', 'beat', 'speed', 'brightness', 'shadows', 'glow', 'film', 'grain', 'blur', 'focus', 'spin', 'lamp', 'magnet', 'repel'];
+
+// Every change goes into the address bar, and the library shows which of its scenes is on.
+function remember() {
+  writeHash(state);
+  ui.showScene();
+}
 
 // ---- Scene ---------------------------------------------------------------------------------
 
 const scene = new Scene();
-const view = createView(canvas);
+// Dragging the camera out of a held view puts the panel and the link back on orbit.
+const view = createView(canvas, () => {
+  state.view = 'orbit';
+  ui.sync();
+  remember();
+});
 view.setLens(state.lens);
-// One lamp lights the smoke and the cube's edges alike.
+// One lamp, and the lights you add, light the smoke and the cube's edges alike.
+const rig = createRig(state.lights, (what) => {
+  state.lights = rig.value;
+  if (what !== 'edit') handles.sync();
+  ui.syncLights(what);
+  if (what !== 'select') remember();
+});
 const lighting = createLighting(accumulate);
 const cube = createCube(lighting);
+// Put the smoke, its light and the edges in this glass. The simulation sees live.shape on its next step.
+function wearShape(name) {
+  live.shape = name;
+  lighting.uniforms.uShape.value = shapeIndex(name);
+  cube.setShape(name);
+  view.setRise(glasses[name].frontTilt ?? 0);
+}
+wearShape(state.shape);
+view.setView(state.view, true);
+// &zoom=1.5: how close it starts, for a frame that is all smoke. &from=front: the view it starts from, free to
+// turn with the spin.
+if (bare && Number(asked.get('zoom')) > 0) view.setZoom(Number(asked.get('zoom')));
+if (bare && asked.has('from')) {
+  view.setView(asked.get('from'), true);
+  view.setView(state.view);
+}
 
 let simulation;
 let smoke;
@@ -211,7 +253,9 @@ function make(size) {
   if (colours) smoke.setColours(colours.map, colourGain(colours.image));
   scene.add(smoke.object);
 }
-const SETTLE = 90;
+// Laid over a page it fades in over the page's own picture, so it settles for less.
+// Opening with the release (&intro) it starts empty, so there is nothing to settle.
+const SETTLE = bare ? (asked.has('intro') ? 2 : 36) : 90;
 function build(size) {
   make(size);
   // Let the smoke settle before anyone sees it.
@@ -271,6 +315,10 @@ const renderPass = new RenderPass(scene, view.camera);
 composer.addPass(renderPass);
 // A low threshold on purpose: the glow gives the grains a soft body of smoke around them.
 const bloom = new UnrealBloomPass(new Vector2(256, 256), 0.4, 0.45, 0.08);
+// All the grains in one point (as a page opens) can pass what the buffers hold: an infinite spot would spread
+// through the glow as a flash, as black or in the opposite colour. The glow takes at most 64 from a pixel, in its
+// own hue: the film is long white by then. Only where a page opens with it (bare), so no look changes.
+if (bare) bloom.materialHighPassFilter.fragmentShader = bloom.materialHighPassFilter.fragmentShader.replace('vec4 texel = texture2D( tDiffuse, vUv );', 'vec4 texel = texture2D( tDiffuse, vUv ); if (any(isnan(texel.rgb)) || any(isinf(texel.rgb))) texel.rgb = vec3(64.0); texel.rgb *= min(1.0, 64.0 / max(max(texel.r, max(texel.g, texel.b)), 1e-4));');
 composer.addPass(bloom);
 const grade = new ShaderPass(GradeShader);
 composer.addPass(grade);
@@ -408,9 +456,29 @@ const raycaster = new Raycaster();
 const facing = new Plane();
 const hit = new Vector3();
 const lastHit = new Vector3();
-const stir = { origin: new Vector3(), direction: new Vector3(), velocity: new Vector3() };
+const stir = { origin: new Vector3(), direction: new Vector3(), velocity: new Vector3(), magnet: 0, repel: 0, at: new Vector3(), along: new Vector3(0, 0, -1) };
 let hasLastHit = false;
 
+// Where the pointer is, from a page that holds the smoke in a frame it can't feel through (bare): its own
+// pixels from the frame's corner. And whether the page has scrolled it away (asleep: nothing is drawn).
+let asleep = false;
+if (bare) {
+  addEventListener('message', (e) => {
+    if (e.source !== parent || typeof e.data !== 'object' || !e.data) return;
+    const { pureArt, x, y, inside, on, value } = e.data;
+    if (pureArt === 'pointer') {
+      pointer.x = (x / innerWidth) * 2 - 1;
+      pointer.y = 1 - (y / innerHeight) * 2;
+      pointer.inside = !!inside;
+      if (!inside) hasLastHit = false;
+    } else if (pureArt === 'sleep') asleep = !!on;
+    // A colour as the link has it: white, a palette that ships with the app, or a gradient. The grains turn to it.
+    else if (pureArt === 'release') opening?.begin();
+    else if (pureArt === 'colour' && (value === 'white' || value in bundled || isGradient(value))) app.set('colour', value);
+    // The palettes to come, read ahead, so the first press changes the colour at once.
+    else if (pureArt === 'ready-colours' && Array.isArray(value)) for (const name of value) if (name in bundled) loadBundled(name).catch(() => {});
+  });
+}
 canvas.addEventListener('pointermove', (e) => {
   const box = canvas.getBoundingClientRect();
   pointer.x = ((e.clientX - box.left) / box.width) * 2 - 1;
@@ -439,6 +507,106 @@ function updateStir(dt) {
     hasLastHit = hasLastHit && !view.dragging;
   }
   if (!active || !hasLastHit) stir.velocity.multiplyScalar(Math.exp(-dt * 6));
+  // The magnet: strongest by the glass, gone well off it, and it lets go more slowly than it takes hold.
+  // Its line follows the pointer a little behind, so a quick hand draws the smoke along. Over the glass itself
+  // the pointer pushes instead, where the scene asks for it (repel).
+  let pull = 0;
+  let push = 0;
+  if (active && live.magnet + live.repel > 0.001) {
+    const free = opening?.free ?? 1;
+    const over = live.repel > 0.001 && overGlass();
+    const off = Math.min(1, Math.max(0, (hit.length() - 1.5) / 1.9));
+    if (!over) pull = live.magnet * free * (1 - off * off * (3 - 2 * off));
+    else push = live.repel * free;
+    const follow = stir.magnet + stir.repel < 0.02 ? 1 : 1 - Math.exp(-dt * 16);
+    stir.at.lerp(hit, follow);
+    stir.along.copy(raycaster.ray.direction);
+  }
+  stir.magnet += (pull - stir.magnet) * (1 - Math.exp(-dt * (pull > stir.magnet ? 10 : push > 0 ? 9 : 3)));
+  stir.repel += (push - stir.repel) * (1 - Math.exp(-dt * (push > stir.repel ? 12 : 6)));
+}
+
+// ---- The release: how a page that lays the smoke over itself can open (&intro) -----------------
+
+// The glass stands empty. On the page's word every grain is in a ball at its heart, which brightens, tightens
+// and lights the edges from inside; then they are let go all at once, and the smoke lives on from there. The
+// page hears the moment ({ pureArt: 'released' }), so it can answer the blast.
+const CHARGE = 0.8; // seconds
+const opening = bare && asked.has('intro') ? createOpening() : null;
+function createOpening() {
+  const heart = new Vector3(0, glasses[live.shape].heart ?? 0, 0);
+  let phase = 'empty';
+  let t = 0;
+  let haze = 1;
+  const place = new Vector3();
+  const zoom = Number(asked.get('zoom')) || 1;
+  return {
+    heart,
+    // How much of the glow there is.
+    get haze() { return phase === 'done' ? 1 : haze; },
+    get phase() { return phase; },
+    // How much of the spin and the magnet has come back.
+    get free() { return phase === 'done' ? 1 : phase === 'out' ? Math.min(1, t / 2.2) ** 2 : 0; },
+    begin() {
+      if (phase !== 'empty') return;
+      phase = 'charge';
+      t = 0;
+      parent.postMessage({ pureArt: 'charging', ms: CHARGE * 1000 }, '*');
+    },
+    update(dt) {
+      if (phase === 'done') return;
+      t += dt;
+      const { shown } = smoke;
+      const { flash } = lighting;
+      flash.at.copy(heart);
+      if (phase === 'empty') {
+        simulation.hold(heart, 0.02);
+        shown.light = shown.shade = 0;
+        shown.part = 0.02;
+        flash.level = 0;
+      } else if (phase === 'charge') {
+        const e = Math.min(1, t / CHARGE);
+        // It swells as it fills, then draws in hard just before it goes.
+        const draw = e > 0.84 ? (e - 0.84) / 0.16 : 0;
+        const flicker = 1 + 0.16 * Math.sin(t * 43) * e + 0.1 * Math.sin(t * 71) * e;
+        simulation.hold(heart, (0.02 + 0.13 * e * e) * (1 - 0.86 * draw * draw));
+        shown.light = (0.0006 + 0.012 * e ** 3) * flicker * (1 - 0.75 * draw);
+        shown.shade = 0;
+        shown.part = 0.1;
+        // The lines that meet behind it are lost in its light.
+        view.camera.updateMatrixWorld();
+        place.copy(heart).project(view.camera);
+        const size = (0.02 + 0.13 * e * e) * (1 - 0.86 * draw * draw) + 0.05 * e;
+        cube.veil.set((place.x * 0.5 + 0.5) * canvas.width, (place.y * 0.5 + 0.5) * canvas.height, (size * canvas.height * view.camera.projectionMatrix.elements[5]) / 2 * 1.5);
+        flash.level = (0.002 + 0.05 * e ** 3) * flicker;
+        haze = 0.5 - 0.2 * e;
+        if (e >= 1) {
+          simulation.letGo();
+          phase = 'out';
+          t = 0;
+          clock = 0;
+          parent.postMessage({ pureArt: 'released' }, '*');
+        }
+      } else {
+        shown.part = 1;
+        // Out: the light of it goes off at once and dies away as the smoke takes over its own.
+        cube.veil.z = t < 0.5 ? cube.veil.z * Math.exp(-dt * 5) : 0;
+        // Little haze at first: the blast is seen as grains, not as a glow.
+        flash.level = 0.4 * Math.exp(-t * 3);
+        const back = Math.min(1, t / 0.9);
+        shown.light = 0.16 + 0.84 * back * back * (3 - 2 * back);
+        shown.shade = 0.22 + 0.78 * Math.min(1, t / 1);
+        haze = 0.22 + 0.78 * Math.min(1, t / 1.7) ** 2;
+        view.setZoom(zoom * (1 + 0.07 * Math.exp(-t * 3.4) * Math.sin(Math.min(1, t * 9) * Math.PI / 2)));
+        if (t > 3) {
+          phase = 'done';
+          flash.level = 0;
+          shown.light = shown.shade = 1;
+          view.setZoom(zoom);
+        }
+      }
+    },
+  };
 }
 
 // ---- Render ----------------------------------------------------------------------------------
@@ -447,14 +615,13 @@ let paused = false;
 let time = 0;
 let rendered = false;
 
-// The cube's outline on screen: the convex hull of its 8 projected corners, as inward-facing lines in
+// The glass's outline on screen: the convex hull of its projected corners, as inward-facing lines in
 // drawing-buffer pixels (bottom-left origin, like gl_FragCoord).
-const corners = [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [-1, 1].map((z) => new Vector3(x, y, z))));
-const projected = corners.map(() => new Vector3());
+const projected = glasses.polygon.corners.map(() => new Vector3());
 function cubeOutline(camera, width, height) {
   // The camera may have just moved (spin, drag, an export's own framing): use where it is now.
   camera.updateMatrixWorld();
-  const pts = corners.map((c, i) => {
+  const pts = glasses[live.shape].corners.map((c, i) => {
     const p = projected[i].copy(c).project(camera);
     return [(p.x * 0.5 + 0.5) * width, (p.y * 0.5 + 0.5) * height];
   }).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -470,7 +637,7 @@ function cubeOutline(camera, width, height) {
     upper.push(p);
   }
   const hull = [...lower.slice(0, -1), ...upper.slice(0, -1)]; // counter-clockwise
-  return hull.slice(0, 6).map((a, i) => {
+  return hull.slice(0, MOST_SIDES).map((a, i) => {
     const b = hull[(i + 1) % hull.length];
     // Inside is to the left of each counter-clockwise side; half a pixel of room for anti-aliasing.
     const nx = -(b[1] - a[1]), ny = b[0] - a[0];
@@ -479,26 +646,55 @@ function cubeOutline(camera, width, height) {
   });
 }
 
+// The sphere has no corners: its outline on screen is one circle, in the same pixels (x, y, radius),
+// half a pixel of room for anti-aliasing.
+const rim = new Vector3();
+const rimEdge = new Vector3();
+function sphereOutline(camera, radius, width, height) {
+  camera.updateMatrixWorld();
+  const size = rimOf(radius, camera, rim);
+  rimEdge.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(size).add(rim).project(camera);
+  rim.project(camera);
+  const x = (rim.x * 0.5 + 0.5) * width;
+  const y = (rim.y * 0.5 + 0.5) * height;
+  return rim.set(x, y, Math.hypot((rimEdge.x * 0.5 + 0.5) * width - x, (rimEdge.y * 0.5 + 0.5) * height - y) + 0.5);
+}
+
+// Whether the pointer is on the glass, as it stands on screen now.
+function overGlass() {
+  const [w, h] = [output.width * output.ratio, output.height * output.ratio];
+  const [x, y] = [(pointer.x * 0.5 + 0.5) * w, (pointer.y * 0.5 + 0.5) * h];
+  const { radius } = glasses[live.shape];
+  if (radius) {
+    const circle = sphereOutline(view.camera, radius, w, h);
+    return Math.hypot(x - circle.x, y - circle.y) < circle.z;
+  }
+  return cubeOutline(view.camera, w, h).every((line) => line.x * x + line.y * y + line.z >= 0);
+}
+
 function render(dt) {
   const camera = view.camera;
   renderPass.camera = camera;
   smoke.update(simulation, live, output.height * output.ratio, camera);
   smoke.setOutline(cubeOutline(camera, output.width * output.ratio, output.height * output.ratio));
+  const { radius } = glasses[live.shape];
+  smoke.setCircle(radius ? sphereOutline(camera, radius, output.width * output.ratio, output.height * output.ratio) : null);
   smoke.colourMix = live.colourMix;
   smoke.turnColours(dt);
   if (retired.length && !smoke.turning) {
     for (const texture of retired) texture.dispose();
     retired = [];
   }
-  lighting.update(camera, live.shadows);
+  lighting.update(camera, live, rig.slots);
   smoke.renderShadow(renderer);
 
-  bloom.strength = live.glow * 0.85;
+  bloom.strength = live.glow * 0.85 * (opening?.haze ?? 1);
   // Linear up to 0.6, then steeper: the original look (0.85) needs about four times the light.
   grade.uniforms.uExposure.value = 0.35 + live.brightness * 1.9 + 56.24 * Math.max(live.brightness - 0.6, 0) ** 2;
   grade.uniforms.uFilm.value = live.film;
   grade.uniforms.uLift.value = Math.min(1, live.glow * 4);
   grade.uniforms.uTime.value = time;
+  grade.uniforms.uBlack.value = bare ? 1 : 0;
 
   // The cube's frame is a plain stroke, lit by the lamp and hidden by the smoke in front of it.
   cube.update(state.edges, camera, exporting || !rendered ? Infinity : dt, grade.uniforms.uExposure.value);
@@ -529,13 +725,14 @@ function layKeptFrame(opacity) {
   renderer.render(stillScene, stillCamera);
 }
 function takeCut() {
-  const { lens, original } = cut.pending;
+  const { lens, original, shape } = cut.pending;
   cut.pending = null;
   if (rendered && !exporting) {
     keepFrame();
     cut.fade = 1;
   }
   if (lens) view.setLens(lens);
+  if (shape) wearShape(shape);
   if (original) {
     view.original();
     clock = 0;
@@ -545,10 +742,11 @@ function takeCut() {
 
 let last = performance.now();
 function tick(now) {
-  const dt = Math.min((now - last) / 1000, 1 / 20);
+  const wall = (now - last) / 1000;
+  const dt = Math.min(wall, 1 / 20);
   last = now;
   // A loop being rendered draws its own frames; an image being saved keeps the one it saves.
-  if (rendering || holding) return requestAnimationFrame(tick);
+  if (rendering || holding || asleep) return requestAnimationFrame(tick);
   if (!exporting && (innerWidth !== fitted.width || innerHeight !== fitted.height)) fitScreen();
   if (!output.width || !output.height) return requestAnimationFrame(tick);
   time += dt;
@@ -556,6 +754,7 @@ function tick(now) {
   const k = 1 - Math.exp(-dt * 10);
   for (const key of eased) live[key] += (state[key] - live[key]) * k;
   live.motion = state.motion;
+  rig.ease(k);
   live.colourMix += ((state.colour !== 'white' && colours ? 1 : 0) - live.colourMix) * (1 - Math.exp(-dt * 6));
 
   if (!exporting) {
@@ -568,8 +767,11 @@ function tick(now) {
     }
   }
 
-  view.update(dt, paused ? 0 : spinRate(live.spin));
+  // On the clock, whatever the frame rate: a slow computer opens as fast as a quick one.
+  opening?.update(Math.min(wall, 0.12));
+  view.update(dt, paused ? 0 : spinRate(live.spin) * (opening?.free ?? 1));
   updateStir(dt);
+  handles.update(!embedded && !exporting, !ui.panelShown);
   ui.lightHints({ turn: view.dragging, stir: pointer.inside && !view.dragging && stir.velocity.lengthSq() > 0.09, zoom: view.zooming });
 
   // Speed runs the smoke's own time faster or slower (the camera and the panel keep the wall clock).
@@ -602,8 +804,8 @@ function checkQuality(dt) {
 // A video rendered frame by frame instead of filmed live, so every computer gets every frame. The
 // simulation always steps at 60 a second, as it does live; at 30 fps every other step is kept.
 // A loop lasts whole breaths (the length asked for, rounded to them) and the camera turns by whole
-// quarter turns: the glass looks the same every quarter turn, so it lines up where the loop closes
-// (a slow spin holds still for the loop). Its last second crossfades into its first: a second
+// repeats of the glass (a quarter turn for the cube, a third for the triangle, a fifth for the polygon): it looks the same at each,
+// so it lines up where the loop closes (a slow spin, or a held view, holds still for the loop). Its last second crossfades into its first: a second
 // simulation, started from the first frame's grains, replays that second under the end, so the last
 // frame leads into the first. A single take ("once") keeps the length and the spin as they are.
 const STEP = 1 / 60;
@@ -619,11 +821,12 @@ async function renderVideo(job, { length, loop, fps }) {
   const pace = timeScale(live.speed);
   const beat = beatPeriod(live.beat) / pace;
   const seconds = breathing ? Math.max(1, Math.round(length / beat)) * beat : length;
-  const spin = paused ? 0 : spinRate(live.spin);
-  const quarter = Math.PI / 2;
-  const omega = loop ? (Math.round((spin * seconds) / quarter) * quarter) / seconds : spin;
+  const spin = paused || state.view !== 'orbit' ? 0 : spinRate(live.spin);
+  const repeat = glasses[live.shape].symmetry;
   const frames = Math.round(seconds * fps);
   const steps = frames * stride;
+  // Over the steps it really takes (whole frames), so the glass closes its turn exactly where the loop does.
+  const omega = loop ? (Math.round((spin * seconds) / repeat) * repeat) / (steps * STEP) : spin;
   // The crossfade: a second, or a quarter of a short loop.
   const blend = loop ? Math.round(Math.min(1, seconds / 4) * fps) * stride : 0;
   const start = view.theta;
@@ -698,7 +901,26 @@ async function atSize(width, height, ratio, task) {
   }
 }
 
+// A removed light can come back: the toast offers it.
+function removeLight(light) {
+  const n = rig.list.indexOf(light) + 1;
+  const undo = rig.remove(light);
+  if (undo) ui.toast(`light ${n} removed`, { action: { label: 'undo', run: undo } });
+}
+// The first light of a visit: the toast says how to move it.
+let lightTaught = false;
+function addLight() {
+  const light = rig.add();
+  if (!light) return ui.toast('four lights at most');
+  if (lightTaught) return;
+  lightTaught = true;
+  ui.toast(coarse ? 'drag the light to place it' : 'drag the light to place it, scroll on it for depth');
+}
+
 const app = {
+  rig,
+  addLight,
+  removeLight,
   state,
   set(key, value) {
     if (state[key] === value) return;
@@ -724,11 +946,14 @@ const app = {
       build(value);
     }
     if (key === 'lens') cut.pending = { ...cut.pending, lens: value };
+    // The new glass crossfades in; the view glides there, or is simply there with reduced motion.
+    if (key === 'shape') cut.pending = { ...cut.pending, shape: value };
+    if (key === 'view') view.setView(value, reducedMotion());
     if (key === 'format') {
       ui.sync();
       app.reframe(true);
     }
-    writeHash(state);
+    remember();
   },
   apply(values, look) {
     // The colour is put on through set (it loads and fades the palette); the panel decides when a look's
@@ -737,7 +962,38 @@ const app = {
     // The original looks start the camera where the reference clip starts. Both moves crossfade.
     if (state.lens !== view.lens) cut.pending = { ...cut.pending, lens: state.lens };
     if (clipLooks.includes(look)) cut.pending = { ...cut.pending, original: true };
-    writeHash(state);
+    remember();
+  },
+  // The whole scene as a link's text: the look, the colour, the glass, the lights and the camera. And one
+  // opened: what differs crossfades or glides, as it does from the panel. Returns a way back.
+  get scene() { return linkOf(state); },
+  openScene(link) {
+    const before = linkOf(state);
+    const worn = state.colour;
+    const next = readLink(link);
+    app.apply(lookOf(next));
+    for (const key of ['colour', 'shape', 'view', 'lamp']) app.set(key, next[key]);
+    rig.load(readRig(next.lights));
+    ui.sync();
+    return () => {
+      app.openScene(before);
+      if (worn === 'image') app.set('colour', 'image');
+      ui.sync();
+    };
+  },
+  // A small square picture of the glass as it is on screen, for a scene kept in the library.
+  snapshot(size = 240) {
+    render(0);
+    const s = output.ratio;
+    const [cx, cy] = [(output.width / 2 - output.offsetX) * s, (output.height / 2 - output.offsetY) * s];
+    const side = Math.min(view.scale(output.width, output.height, output.room || output.height) * 0.52 * s, 2 * Math.min(cx, canvas.width - cx), 2 * Math.min(cy, canvas.height - cy));
+    const small = Object.assign(document.createElement('canvas'), { width: size, height: size });
+    const draw = small.getContext('2d');
+    draw.imageSmoothingQuality = 'high';
+    // Shrunk this far the grains average out, and the picture with them: lift it back.
+    draw.filter = 'brightness(1.7)';
+    draw.drawImage(canvas, cx - side / 2, cy - side / 2, side, side, 0, 0, size, size);
+    return small.toDataURL('image/webp', 0.84);
   },
   // Colour the grains from an image file, in the image's own proportions.
   async useImage(file) {
@@ -819,9 +1075,22 @@ if (isGradient(state.colour)) {
     .catch(() => ui.toast('those colours did not load', { error: true }));
 }
 
+// The lights' handles in the scene.
+const handles = createLightHandles({
+  canvas, rig, remove: removeLight,
+  camera: () => view.camera,
+  // In the record window the lights stay in the frame being saved.
+  free: () => {
+    if (!document.body.classList.contains('framed')) return ui.free();
+    const box = canvas.getBoundingClientRect();
+    return { left: box.left + 4, top: box.top + 4, right: box.right - 4, bottom: box.bottom - 4 };
+  },
+});
+handles.sync();
+
 if (import.meta.env.DEV) {
   window.pureSmoke = {
-    renderer, view, state, live, stir, app,
+    renderer, view, state, live, stir, app, lighting, rig,
     get simulation() { return simulation; },
     get smoke() { return smoke; },
     // Draw frame n of the original timing at width × height and hand back a PNG blob.
@@ -872,6 +1141,7 @@ requestAnimationFrame(() => requestAnimationFrame((now) => {
   tick(now);
   step('shaders');
   document.body.classList.add('ready');
+  if (bare) parent.postMessage({ pureArt: 'ready' }, '*');
   // After the one-time entrance, the panel opens and closes on its own, faster timing.
   setTimeout(() => document.body.classList.add('settled'), 1000);
 }));
