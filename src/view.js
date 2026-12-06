@@ -21,21 +21,41 @@ const clampZoom = (z) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 // Past a limit a pinch still follows, less the further it goes: the cube resists instead of stopping dead.
 const stretchZoom = (z) => (z > ZOOM_MAX ? ZOOM_MAX * (z / ZOOM_MAX) ** 0.3 : z < ZOOM_MIN ? ZOOM_MIN * (z / ZOOM_MIN) ** 0.3 : z);
 
-export function createView(canvas) {
+// How close to the poles the tilt goes.
+const LIMIT = 0.12;
+// The views the camera can hold: it glides to one and stays, until the hand takes over. Any other name
+// (orbit) leaves the camera free. Corner is the classic isometric angle, along a cube's long diagonal.
+const VIEWS = {
+  front: { theta: 0, phi: Math.PI / 2 },
+  side: { theta: Math.PI / 2, phi: Math.PI / 2 },
+  top: { theta: 0, phi: LIMIT },
+  corner: { theta: Math.PI / 4, phi: Math.acos(1 / Math.sqrt(3)) },
+};
+// The long way round is never the way: this is the shortest turn from one angle to another.
+const shortest = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+// onFree: the hand took the camera out of a held view.
+export function createView(canvas, onFree) {
   const depth = new PerspectiveCamera(26, 1, 0.1, 100);
   const flat = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
   const rig = { theta: 0, phi: 0, zoom: 1, zoomTarget: 1, vTheta: 0, vPhi: 0 };
   let lens = 'flat';
   let drag = null;
+  let held = null;
+  // How far the front view rises above level for this glass (glass.js).
+  let rise = 0;
+  const heldPhi = () => held.phi - (held === VIEWS.front ? rise : 0);
   // Fingers on the cube, by pointer, and the pinch two of them make (its first spread and zoom).
   const fingers = new Map();
   let pinch = null;
 
   function original() {
-    rig.theta = ORIGINAL_CAMERA.theta0;
-    rig.phi = Math.PI / 2 - ORIGINAL_CAMERA.tilt;
     rig.zoom = rig.zoomTarget = 1;
     rig.vTheta = rig.vPhi = 0;
+    // A held view stays held when a look starts the clip's camera.
+    if (held) return;
+    rig.theta = ORIGINAL_CAMERA.theta0;
+    rig.phi = Math.PI / 2 - ORIGINAL_CAMERA.tilt;
   }
   original();
 
@@ -73,6 +93,11 @@ export function createView(canvas) {
       return;
     }
     if (!drag || e.pointerId !== drag.id) return;
+    // Turning by hand lets go of a held view. A click on the cube does not: it has to move.
+    if (held) {
+      held = null;
+      onFree?.();
+    }
     const k = (2 * Math.PI * 0.5) / canvas.clientHeight;
     const dTheta = -(e.clientX - drag.x) * k;
     const dPhi = -(e.clientY - drag.y) * k;
@@ -115,7 +140,6 @@ export function createView(canvas) {
     rig.zoomTarget = clampZoom(rig.zoomTarget * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
   }, { passive: false });
 
-  const LIMIT = 0.12;
   // How far the tilt can stretch past a limit, so it stays clear of the poles (where lookAt flips).
   const BAND = 0.08;
   const clampPhi = (phi) => Math.min(Math.PI - LIMIT, Math.max(LIMIT, phi));
@@ -138,6 +162,16 @@ export function createView(canvas) {
     get zooming() { return pinch !== null || performance.now() - wheelAt < 200; },
     get lens() { return lens; },
     setLens(name) { lens = name; },
+    // How close, at once.
+    setZoom(z) { rig.zoom = rig.zoomTarget = clampZoom(z); },
+    // Hold one of the views, or free the camera with any other name. instant: be there now, no glide.
+    setView(name, instant = false) {
+      held = VIEWS[name] ?? null;
+      rig.vTheta = rig.vPhi = 0;
+      if (held && instant) Object.assign(rig, { theta: held.theta, phi: heldPhi() });
+    },
+    // A glass whose front face leans back: the front view rises this much, to look straight at it.
+    setRise(angle) { rise = angle; },
     // The camera's turn around the cube, read and set exactly (the loop recording drives it).
     get theta() { return rig.theta; },
     turnTo(theta) {
@@ -151,7 +185,12 @@ export function createView(canvas) {
       rig.theta += ORIGINAL_CAMERA.rate * t;
     },
     update(dt, spin) {
-      if (!drag) {
+      if (held && !drag) {
+        // Glide to the view the short way round. The spin rests while a view is held.
+        const k = 1 - Math.exp(-dt * 5);
+        rig.theta += shortest(rig.theta, held.theta) * k;
+        rig.phi += (heldPhi() - rig.phi) * k;
+      } else if (!drag) {
         rig.theta += spin * dt + rig.vTheta * dt;
         rig.phi = tilt(rig.phi, rig.vPhi * dt);
         if (past(rig.phi) > 0) {

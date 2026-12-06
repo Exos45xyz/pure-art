@@ -30,6 +30,8 @@
         document.head.appendChild(s);
       }
     </script>
+    <!-- Laid over a page (?embed&bare): no loading screen, the page shows its own until the smoke is ready -->
+    <script>if (/[?&]bare\b/.test(location.search)) document.documentElement.classList.add('bare');</script>
   </head>
   <body>
     <!-- Loading: in the page itself, so it is there from the first paint. The name, its dragon flying

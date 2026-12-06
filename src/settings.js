@@ -1,6 +1,8 @@
 // Every control in the panel, its range and its default.
 // Ranges are 0–1 unless a control is a choice; the shaders map them to real units.
 
+export const clampUnit = (v) => Math.min(1, Math.max(0, v));
+
 export const controls = [
   { group: 'Colour', key: 'colour', label: 'colour', type: 'choice', look: false,
     options: [['white', 'white'], ['dusk', 'dusk'], ['pearl', 'pearl'], ['image', 'image']] },
@@ -24,6 +26,12 @@ export const controls = [
   { group: 'Motion', key: 'twist', label: 'twist', hint: 'Winds the strands into a helix: the top turns one way, the bottom the other' },
   { group: 'Motion', key: 'spread', label: 'spread', hint: 'Each grain wanders on its own, puffing thin sheets into soft clouds' },
 
+  // Pulls the smoke to the pointer as it comes near (simulation.js). Not in the panel: a page that lays the
+  // smoke over itself turns it on in its link (README › Embed it).
+  { group: 'Motion', key: 'magnet', label: 'magnet', hidden: true },
+  // With it, the pointer over the glass pushes the smoke around it away, and the magnet works from outside only.
+  { group: 'Motion', key: 'repel', label: 'repel', hidden: true },
+
   { group: 'Rhythm', key: 'pulse', label: 'breath', hint: 'How far the smoke swells to the glass and pulls back on every beat' },
   { group: 'Rhythm', key: 'beat', label: 'beat', needs: 'pulse', format: (v) => `${beatPeriod(v).toFixed(1)} s`,
     hint: 'The time between breaths (and rebounds). Rests while breath is 0' },
@@ -31,14 +39,24 @@ export const controls = [
 
   { group: 'Glass', key: 'rebound', label: 'rebound', hint: 'How hard the smoke bounces off the glass (in the rebound look, how hard each beat throws it)' },
   { group: 'Glass', key: 'escape', label: 'escape', hint: 'Opens holes in the glass that let the smoke out' },
-  // The cube's edges: white, the smoke's colours (smoke), a colour of your own (#rrggbb, picked in the
+  // The glass itself (glass.js). Like the colour it's yours: no look changes it, and the link carries it.
+  { group: 'Glass', key: 'shape', label: 'shape', type: 'choice', look: false, link: true,
+    options: [['cube', 'cube'], ['triangle', 'triangle'], ['polygon', 'polygon'], ['sphere', 'sphere']], hint: 'The glass the smoke lives in' },
+  // The glass's edges: white, the smoke's colours (smoke), a colour of your own (#rrggbb, picked in the
   // panel), or off.
-  { group: 'Glass', key: 'edges', label: 'edges', type: 'edge', hint: 'The cube\'s edges: white, the smoke\'s colours, a colour of your own, or none' },
+  { group: 'Glass', key: 'edges', label: 'edges', type: 'edge', hint: 'The glass\'s edges: white, the smoke\'s colours, a colour of your own, or none' },
 
   { group: 'Light', key: 'brightness', label: 'brightness', hint: 'How bright the smoke is' },
   { group: 'Light', key: 'shadows', label: 'shadows', hint: 'How dense the smoke is to the light: how deep its shadows fall' },
   { group: 'Light', key: 'glow', label: 'glow', hint: 'The soft glow around the brightest smoke' },
   { group: 'Light', key: 'film', label: 'film grain', hint: 'Film grain over the picture' },
+
+  // The lights have their own section in the panel (ui.js). Yours like the colour: no look changes them, and
+  // the link carries them. lamp: the studio's own (smoke.js), 1 as it always was. lights: the ones you add
+  // (light.js), written as text (rigValue).
+  { group: 'Lights', key: 'lamp', label: 'power', look: false, link: true,
+    hint: 'How bright the studio lamp is, up and to the left. Lower it to let your own lights lead' },
+  { group: 'Lights', key: 'lights', label: 'lights', type: 'rig', look: false, link: true, hidden: true },
 
   { group: 'Particles', key: 'particles', label: 'count', type: 'choice', look: false,
     options: [[256, '65k'], [512, '262k'], [708, '500k'], [1024, '1m'], [1448, '2m']],
@@ -47,7 +65,13 @@ export const controls = [
   { group: 'Particles', key: 'blur', label: 'blur', hint: 'Depth of field: grains away from the focus open into soft discs' },
   { group: 'Particles', key: 'focus', label: 'focus', needs: 'blur', hint: 'Where the focus sits, front to back. Rests while blur is 0' },
 
-  { group: 'Camera', key: 'spin', label: 'spin', hint: 'How fast the cube turns' },
+  // Where the camera is: free to turn (orbit), or holding a view (view.js). Dragging lets go of a view.
+  // Yours like the shape: no look changes it, and the link carries it.
+  { group: 'Camera', key: 'view', label: 'view', type: 'choice', look: false, link: true,
+    options: [['orbit', 'orbit'], ['front', 'front'], ['side', 'side'], ['top', 'top'], ['corner', 'corner']],
+    hint: 'Orbit turns with the spin and your hand. The others glide to that angle and hold it; drag to let go' },
+  { group: 'Camera', key: 'spin', label: 'spin', rests: (state) => state.view !== 'orbit',
+    hint: 'How fast the glass turns. Rests while the camera holds a view' },
   { group: 'Camera', key: 'lens', label: 'lens', type: 'choice', options: [['flat', 'flat'], ['depth', 'depth']],
     hint: 'Flat, without perspective like the reference clip, or with depth' },
 
@@ -64,7 +88,7 @@ export const controls = [
 
 // The studio look every other look starts from.
 const base = {
-  source: 'volume', motion: 'flow', flow: 0.45, turbulence: 0.5, twist: 0, spread: 0, gather: 0, pulse: 0, escape: 0, rebound: 0.5, beat: 0.5, speed: 0.5,
+  source: 'volume', motion: 'flow', flow: 0.45, turbulence: 0.5, twist: 0, spread: 0, magnet: 0, repel: 0, gather: 0, pulse: 0, escape: 0, rebound: 0.5, beat: 0.5, speed: 0.5,
   brightness: 0.5, shadows: 0.6, glow: 0.35, film: 0.35,
   grain: 0.4, blur: 0, focus: 0.5, spin: 0.2, lens: 'depth', edges: 'white',
 };
@@ -115,7 +139,7 @@ export function presetValues(name) {
 // glacier blues, the deep blue under them and the charcoal of the rock they were sampled from (a picture of
 // ice on dark rock), which sinks into the black studio as the rock does in the picture.
 export const DEFAULT_GRADIENT = 'g:ffffff@0~90,5a89a1@48,3b637e@66,204058@84,2c2b2d@100';
-export const defaults = { ...presetValues('original'), particles: 1024, format: 'screen', colour: DEFAULT_GRADIENT, length: 8, loop: 'loop', fps: 60 };
+export const defaults = { ...presetValues('original'), particles: 1024, format: 'screen', colour: DEFAULT_GRADIENT, shape: 'cube', view: 'orbit', lamp: 1, lights: '', length: 8, loop: 'loop', fps: 60 };
 for (const c of controls) c.default = defaults[c.key];
 
 const lookKeys = controls.filter((c) => c.look !== false).map((c) => c.key);
@@ -155,6 +179,8 @@ export function shuffled(state) {
     spread: 0,
     escape: 0,
     blur: 0,
+    magnet: state.magnet,
+    repel: state.repel,
     // The families are the current's: a roll from the rebound look goes back to the flow.
     motion: 'flow',
     rebound: r(0.3, 0.85),
@@ -173,6 +199,42 @@ export function lookCode(state) {
 
 // An edge colour: white, off, a colour of your own (#rrggbb), or red (the clip's, in older links and looks).
 export const isEdge = (v) => typeof v === 'string' && (['white', 'smoke', 'off', 'red'].includes(v) || /^#[0-9a-f]{6}$/i.test(v));
+
+// The lights you add: up to four, each one of Blender's kinds. A point shines all round it; a spot shines in
+// a cone at what it looks at; a sun is parallel light from one side, the same everywhere.
+export const MOST_LIGHTS = 4;
+export const LIGHT_KINDS = ['point', 'spot', 'sun'];
+// Where each new light starts, away from the lamp (up and to the left) and from each other.
+const STARTS = [[0.625, 0.6, 0.62], [0.37, 0.38, 0.66], [0.56, 0.66, 0.2], [0.6, 0.36, 0.72]];
+// Every value 0–1: power, soft (its size), cone (a spot's angle), its place (x, y, z) and its aim (tx, ty, tz).
+export function newLight(n) {
+  const [x, y, z] = STARTS[n % STARTS.length];
+  return { kind: 'point', on: true, colour: 'white', power: 0.5, soft: 0.4, cone: 0.32, x, y, z, tx: 0.5, ty: 0.5, tz: 0.5 };
+}
+// As text for the link, one light after another joined by _: its kind's letter (a capital while it is off),
+// its colour, then its numbers, joined by dots: p.ffffff.50.40.32.6250.6000.6200.5000.5000.5000
+const KIND_LETTERS = { p: 'point', s: 'spot', d: 'sun' };
+const HUNDREDTHS = ['power', 'soft', 'cone'];
+const PLACES = ['x', 'y', 'z', 'tx', 'ty', 'tz'];
+export function rigValue(lights) {
+  return lights.map((l) => {
+    const letter = Object.keys(KIND_LETTERS).find((k) => KIND_LETTERS[k] === l.kind);
+    return [l.on ? letter : letter.toUpperCase(), l.colour === 'white' ? 'ffffff' : l.colour.slice(1),
+      ...HUNDREDTHS.map((k) => Math.round(l[k] * 100)), ...PLACES.map((k) => Math.round(l[k] * 1e4))].join('.');
+  }).join('_');
+}
+export function readRig(text) {
+  if (typeof text !== 'string' || !text) return [];
+  return text.split('_').slice(0, MOST_LIGHTS).map((part) => {
+    const [letter, colour, ...numbers] = part.split('.');
+    const kind = KIND_LETTERS[letter?.toLowerCase()];
+    if (!kind || !/^[0-9a-f]{6}$/i.test(colour ?? '') || numbers.length !== 9 || numbers.some((n) => !/^\d{1,5}$/.test(n))) return null;
+    const light = { kind, on: letter === letter.toLowerCase(), colour: colour.toLowerCase() === 'ffffff' ? 'white' : `#${colour.toLowerCase()}` };
+    HUNDREDTHS.forEach((k, i) => { light[k] = clampUnit(Number(numbers[i]) / 100); });
+    PLACES.forEach((k, i) => { light[k] = clampUnit(Number(numbers[i + 3]) / 1e4); });
+    return light;
+  }).filter(Boolean);
+}
 
 // Your gradient as a colour: g: and its stops, two to eight, each a colour, where it sits on the bar
 // (0–100) and, after ~, where its blend into the next one is half done (1–99, as a share of the way;
@@ -235,9 +297,11 @@ export function cleanLook(values) {
 }
 
 // The link carries every look control that differs from its default: #flow=0.62&edges=red
-export function readHash() {
+export const readHash = () => readLink(location.hash.slice(1));
+// A link's text as a whole state.
+export function readLink(text) {
   const state = { ...defaults };
-  const params = new URLSearchParams(location.hash.slice(1));
+  const params = new URLSearchParams(text);
   for (const c of controls) {
     if (!params.has(c.key)) continue;
     const raw = params.get(c.key);
@@ -250,6 +314,8 @@ export function readHash() {
       if (option) state[c.key] = option[0];
     } else if (c.type === 'edge') {
       if (isEdge(raw)) state[c.key] = raw.toLowerCase();
+    } else if (c.type === 'rig') {
+      state[c.key] = rigValue(readRig(raw));
     } else {
       const n = Number(raw);
       if (Number.isFinite(n)) state[c.key] = Math.min(1, Math.max(0, n));
@@ -270,16 +336,20 @@ export function writeHash(state) {
     return;
   }
   hashWritten = performance.now();
+  const hash = linkOf(state);
+  try { history.replaceState(null, '', hash ? `#${hash}` : location.pathname + location.search); } catch {}
+}
+// And a state as a link's text.
+export function linkOf(state) {
   const params = new URLSearchParams();
   for (const c of controls) {
     // The colour isn't part of a look, but it is part of what you see, so the link carries it (not an
-    // uploaded picture).
-    if (c.look === false && c.key !== 'colour') continue;
+    // uploaded picture). So are the glass's shape, the camera's view and the lights.
+    if (c.look === false && c.key !== 'colour' && !c.link) continue;
     if (c.key === 'colour' && state.colour === 'image') continue;
     if (state[c.key] !== c.default) params.set(c.key, String(state[c.key]));
   }
-  const hash = params.toString();
-  try { history.replaceState(null, '', hash ? `#${hash}` : location.pathname + location.search); } catch {}
+  return params.toString();
 }
 
 // The reference clip's camera, measured on all 734 frames.

@@ -1,5 +1,6 @@
 import { download, stamp } from './capture.js';
-import { DEFAULT_GRADIENT, DEFAULT_PLAIN, cleanLook, controls, defaults, gradientValue, hexOf, isGradient, isPlain, lookCode, lookOf, matchingPreset, plainValue, presets, presetValues, readGradient, rgbAt, sameLook, shuffled } from './settings.js';
+import { DEFAULT_GRADIENT, DEFAULT_PLAIN, LIGHT_KINDS, cleanLook, controls, defaults, gradientValue, hexOf, isGradient, isPlain, linkOf, lookCode, lookOf, matchingPreset, plainValue, presets, presetValues, readGradient, readLink, rgbAt, sameLook, shuffled } from './settings.js';
+import { library } from './library.js';
 
 const h = (tag, attrs = {}, ...children) => {
   const el = document.createElement(tag);
@@ -118,7 +119,7 @@ function slider(control, app, onChange) {
   });
   // The browser took the finger to scroll the sheet: the value stays as it was.
   el.addEventListener('pointercancel', () => { touch = null; end(); });
-  el.addEventListener('dblclick', () => set(defaults[control.key], true));
+  el.addEventListener('dblclick', () => set(control.default, true));
   el.addEventListener('keydown', (e) => {
     const step = e.shiftKey ? 0.1 : 0.01;
     const now = app.state[control.key];
@@ -399,7 +400,7 @@ function popover() {
   return { el, open, close, isOpenOn: (trigger) => anchor === trigger, place: () => anchor && place() };
 }
 
-// The edges' colour picker: the colour controls in a popover, made the first time it opens.
+// The edges' and the lights' colour picker: the colour controls in a popover, made the first time it opens.
 let edgePicker = null;
 function edgeColours() {
   if (!edgePicker) {
@@ -413,12 +414,22 @@ function edgeColours() {
 // The smoke's disc wears the gradient the edges would take, and shows only while the smoke has colours
 // (or the edges wear it). Your colour opens the colour picker beside it and the cube follows live as you
 // pick; it is remembered for next time.
-// Kept under the app's first name (Pure Smoke), so nobody loses what they kept.
-const EDGE_KEY = 'pure-smoke-edge-colour';
-function edgeField(control, app, onChange) {
-  let yours = '#8ab4ff';
-  try { yours = readHex(localStorage.getItem(EDGE_KEY) ?? '') ?? yours; } catch {}
-  const names = { white: 'white edges', smoke: 'edges in the smoke\'s colours', colour: 'edges in your colour', off: 'no edges' };
+// A light's colour is the same row with two discs: white, and a colour of your own.
+// keep: where your colour is kept (the edges' under the app's first name, Pure Smoke, so nobody loses theirs).
+const DISCS = {
+  edge: {
+    keep: 'pure-smoke-edge-colour', yours: '#8ab4ff', picker: 'edge colour', pick: 'Edges in your colour (click to pick it)',
+    names: { white: 'white edges', smoke: 'edges in the smoke\'s colours', colour: 'edges in your colour', off: 'no edges' },
+  },
+  light: {
+    keep: 'pure-art-light-colour', yours: '#ff9a5c', picker: 'light colour', pick: 'Light in your colour (click to pick it)',
+    names: { white: 'white light', colour: 'light in your colour' },
+  },
+};
+function discField(control, app, onChange) {
+  const { keep, names, picker: pickerLabel, pick: pickTitle, yours: first } = DISCS[control.type];
+  let yours = first;
+  try { yours = readHex(localStorage.getItem(keep) ?? '') ?? yours; } catch {}
   const orbs = {};
   for (const [kind, label] of Object.entries(names)) {
     orbs[kind] = h('button', {
@@ -426,7 +437,7 @@ function edgeField(control, app, onChange) {
       onclick: (e) => pick(kind, e.detail === 0), onkeydown: (e) => step(e, kind),
     }, h('i', { class: 'orb-fill', 'aria-hidden': 'true' }));
   }
-  orbs.colour.title = 'Edges in your colour (click to pick it)';
+  orbs.colour.title = pickTitle;
   orbs.colour.setAttribute('aria-haspopup', 'dialog');
   orbs.colour.setAttribute('aria-expanded', 'false');
   const set = (v) => {
@@ -452,13 +463,13 @@ function edgeField(control, app, onChange) {
       set(yours);
     };
     picker.open(orbs.colour, {
-      label: 'edge colour',
+      label: pickerLabel,
       instant,
       focus: picker.controls.focus,
-      done: () => { try { localStorage.setItem(EDGE_KEY, yours); } catch {} },
+      done: () => { try { localStorage.setItem(keep, yours); } catch {} },
     });
   }
-  const kindOf = (v) => (v === 'white' || v === 'off' || v === 'smoke' ? v : 'colour');
+  const kindOf = (v) => (v in names ? v : 'colour');
   function sync() {
     const v = app.state[control.key];
     const on = kindOf(v);
@@ -481,7 +492,7 @@ function edgeField(control, app, onChange) {
   }
   const el = h('div', { class: 'row', title: control.hint },
     h('span', { class: 'row-label' }, control.label),
-    h('div', { class: 'edge-orbs', role: 'radiogroup', 'aria-label': control.label }, orbs.white, orbs.smoke, orbs.colour, orbs.off));
+    h('div', { class: 'edge-orbs', role: 'radiogroup', 'aria-label': control.label }, Object.values(orbs)));
   // The smoke's colours (main.js edgeRamp), top to bottom, on its disc; white smoke has none to show.
   let smokeWhite = true;
   function showRamp(rgb, white) {
@@ -492,7 +503,7 @@ function edgeField(control, app, onChange) {
     smokeWhite = white;
     hideSmoke();
   }
-  const hideSmoke = () => { orbs.smoke.hidden = smokeWhite && app.state[control.key] !== 'smoke'; };
+  const hideSmoke = () => { if (orbs.smoke) orbs.smoke.hidden = smokeWhite && app.state[control.key] !== 'smoke'; };
   const syncAll = sync;
   return { el, sync: () => { syncAll(); hideSmoke(); }, showRamp };
 }
@@ -508,10 +519,11 @@ export function createUI(app) {
     const active = matchingPreset(app.state);
     for (const [name, chip] of Object.entries(chips)) chip.setAttribute('aria-pressed', String(name === active));
     showMine();
-    // A control that only works with another one (focus needs blur) rests until that one is on.
+    // A control that only works with another one (focus needs blur) rests until that one is on, and a
+    // control with its own rule (spin, while the camera holds a view) rests while that rule says so.
     for (const { el, control } of fields) {
-      if (!control.needs) continue;
-      const resting = !app.state[control.needs];
+      if (!control.needs && !control.rests) continue;
+      const resting = control.rests ? control.rests(app.state) : !app.state[control.needs];
       el.classList.toggle('resting', resting);
       el.setAttribute('aria-disabled', String(resting));
       el.tabIndex = resting ? -1 : 0;
@@ -557,6 +569,11 @@ export function createUI(app) {
     veil: '<path d="M1.5 3.4q4.5-2.2 9 0M1.5 6.2q4.5-2.2 9 0M1.5 9q4.5-2.2 9 0"/>',
     rebound: '<rect x="1.4" y="1.4" width="9.2" height="9.2" rx="1.6"/><path d="M3.2 3.6 6 8.4l2.8-4.8"/>',
     smoke: '<path d="M3.4 9.3h5.3a2.1 2.1 0 0 0 .3-4.2 2.9 2.9 0 0 0-5.5.7 1.8 1.8 0 0 0-.1 3.5z"/>',
+    // The lights: the studio's lamp, a point in the ring it lights, a spot's cone, a sun with its rays.
+    lamp: '<path d="M3.2 6.6 4.6 1.8h2.8l1.4 4.8zM6 6.6v3.6M4.2 10.2h3.6"/>',
+    point: '<circle cx="6" cy="6" r="1.7" fill="currentColor"/><circle cx="6" cy="6" r="4.6" stroke-dasharray="1.2 1.69"/>',
+    spot: '<path d="M6 1.6 2 9M6 1.6 10 9"/><path d="M2 9q4 2.6 8 0"/>',
+    sun: '<circle cx="6" cy="6" r="2"/><path d="M6 1.1v1.3M6 9.6v1.3M1.1 6h1.3M9.6 6h1.3M2.5 2.5l.9.9M8.6 8.6l.9.9M9.5 2.5l-.9.9M3.4 8.6l-.9.9"/>',
     mine: '<path d="M6 1.4 7 5l3.6 1L7 7l-1 3.6L5 7 1.4 6 5 5z"/>',
     save: '<path d="M6 2.4v7.2M2.4 6h7.2"/>',
     minus: '<path d="M2.4 6h7.2"/>',
@@ -768,6 +785,96 @@ export function createUI(app) {
     looksRow, looksFile);
   drawMine();
 
+  // The library: whole scenes, each a small picture. A look keeps the smoke; a scene keeps everything, the
+  // colour, the glass, the lights and the camera too. Some ship with the app (library.js); + keeps the one on
+  // screen, in this browser. The one on screen has a ring; one of yours shows × there, and a double-click
+  // names it.
+  const SCENES_KEY = 'pure-art-library';
+  const MAX_SCENES = 11;
+  const oneLink = (link) => linkOf(readLink(link));
+  let scenes = [];
+  try { scenes = JSON.parse(localStorage.getItem(SCENES_KEY)) ?? []; } catch {}
+  if (!Array.isArray(scenes)) scenes = [];
+  scenes = scenes.filter((x) => typeof x?.name === 'string' && typeof x.link === 'string' && /^data:image\/(webp|png);base64,/.test(x.picture ?? '')).slice(0, MAX_SCENES);
+  const keepScenes = () => {
+    try { localStorage.setItem(SCENES_KEY, JSON.stringify(scenes)); } catch { toast('this browser has no room left to keep it', { error: true }); }
+  };
+  const scenesRow = h('div', { class: 'scenes', role: 'group', 'aria-label': 'Library' });
+  const addScene = h('button', { type: 'button', class: 'scene scene-add', title: 'Keep this scene in the library, in this browser', onclick: () => saveScene() },
+    h('span', { class: 'scene-picture' }, icon('save')), h('span', { class: 'scene-name' }, 'save'));
+  let tiles = [];
+  function drawScenes() {
+    tiles = [...library, ...scenes].map((scene) => {
+      const own = scenes.includes(scene);
+      const name = h('span', { class: 'scene-name' }, scene.name);
+      const open = h('button', {
+        type: 'button', class: 'scene', title: own ? `${scene.name} (double-click to rename)` : scene.name, 'aria-label': scene.name,
+        onclick: (e) => openScene(scene, e.detail === 0),
+        ondblclick: () => { if (own) renameScene(scene, name); },
+      }, h('span', { class: 'scene-picture' }, h('img', { src: scene.picture, alt: '', draggable: 'false', loading: 'lazy' })), name);
+      const remove = own ? h('button', { type: 'button', class: 'scene-remove', 'aria-label': `Remove ${scene.name}`, title: `Remove ${scene.name}`, onclick: () => forgetScene(scene) }, '×') : [];
+      return { scene, open, link: oneLink(scene.link), el: h('span', { class: 'scene-slot' }, open, remove) };
+    });
+    scenesRow.replaceChildren(...tiles.map((t) => t.el), ...(scenes.length < MAX_SCENES ? [h('span', { class: 'scene-slot' }, addScene)] : []));
+    showScene();
+  }
+  function showScene() {
+    const now = app.scene;
+    for (const { open, link, el } of tiles) {
+      open.setAttribute('aria-pressed', String(link === now));
+      el.classList.toggle('on', link === now);
+    }
+    addScene.disabled = tiles.some((t) => t.link === now);
+  }
+  function openScene(scene, instant) {
+    if (oneLink(scene.link) === app.scene) return;
+    const back = app.openScene(scene.link);
+    handMade = false;
+    toast(`${scene.name} opened`, { instant, action: { label: 'undo', run: back } });
+  }
+  function saveScene() {
+    const n = Math.max(0, ...scenes.map((x) => Number(x.name.match(/^scene (\d+)$/)?.[1]) || 0)) + 1;
+    scenes.push({ name: `scene ${n}`, link: app.scene, picture: app.snapshot() });
+    keepScenes();
+    drawScenes();
+    if (app.state.colour === 'image') toast('saved, without the picture: it stays on this computer');
+  }
+  function forgetScene(scene) {
+    const at = scenes.indexOf(scene);
+    scenes.splice(at, 1);
+    keepScenes();
+    drawScenes();
+    toast(`${scene.name} removed`, { action: { label: 'undo', run: () => {
+      scenes.splice(Math.min(at, scenes.length), 0, scene);
+      keepScenes();
+      drawScenes();
+    } } });
+  }
+  function renameScene(scene, name) {
+    const field = h('input', { class: 'scene-name scene-field', value: scene.name, maxlength: 18, spellcheck: 'false', autocomplete: 'off', enterkeyhint: 'done', 'aria-label': `Name for ${scene.name}` });
+    name.replaceWith(field);
+    field.focus();
+    field.select();
+    let done = false;
+    const finish = (keep) => {
+      if (done) return;
+      done = true;
+      const given = field.value.trim().replace(/\s+/g, ' ');
+      if (keep && given) scene.name = given;
+      keepScenes();
+      drawScenes();
+    };
+    field.addEventListener('click', (e) => e.stopPropagation());
+    field.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    field.addEventListener('blur', () => finish(true));
+  }
+  const librarySection = h('section', {}, h('h2', { class: 'micro' }, 'Library'), scenesRow);
+  drawScenes();
+
   // Actions
   const save = h('button', { type: 'button', class: 'pill pill-wide', onclick: () => saveImage() }, face('save image'));
   const record = h('button', { type: 'button', class: 'pill', onclick: (e) => openRecord(true, { keyboard: e.detail === 0 }) }, h('i', { class: 'rec-dot' }), 'record');
@@ -786,7 +893,7 @@ export function createUI(app) {
   const field = (control, bare = false) => {
     const onChange = control.look === false ? refresh : touched;
     const f = control.type === 'choice' ? choice(control, app, onChange, bare)
-      : control.type === 'edge' ? edgeField(control, app, onChange) : slider(control, app, onChange);
+      : control.type in DISCS ? discField(control, app, onChange) : slider(control, app, onChange);
     fields.push({ ...f, control });
     return f.el;
   };
@@ -1202,14 +1309,96 @@ export function createUI(app) {
     h('div', { class: 'section-head' }, h('h2', { class: 'micro' }, 'Colour'), colourName),
     colourField.el, strip, fileInput);
 
+  // Lights: a chip for the studio's lamp and one for each light you add (its kind, its number), and + light.
+  // The chosen one's controls show under them, only those its kind has; pressed again it lets go. Its handle
+  // in the scene chooses it too (light.js).
+  const { rig } = app;
+  const theLight = () => (rig.selected && rig.selected !== 'lamp' ? rig.selected : null);
+  // The chosen light as an app of its own, so its rows are the panel's own sliders and choices.
+  const lightApp = {
+    get state() { return theLight() ?? {}; },
+    set(key, v) { if (theLight() && theLight()[key] !== v) rig.edit(theLight(), { [key]: v }); },
+  };
+  const depthWords = (v) => {
+    const n = Math.round((v - 0.5) * 200);
+    return n === 0 ? 'middle' : `${Math.abs(n)} ${n > 0 ? 'front' : 'back'}`;
+  };
+  // Blender's own units: watts for a point and a spot, strength for a sun (1 is the studio lamp's light).
+  const powerWords = (v) => (theLight()?.kind === 'sun' ? (4 * v * v).toFixed(1) : `${Math.round(1000 * v * v)} W`);
+  const lightControls = [
+    { key: 'kind', label: 'kind', type: 'choice', options: LIGHT_KINDS.map((k) => [k, k]), hint: 'A point shines all round, a spot in a cone you aim, a sun is parallel light from one side' },
+    { key: 'colour', label: 'colour', type: 'light', hint: 'White, or a colour of your own' },
+    { key: 'power', label: 'power', default: 0.5, format: powerWords, hint: 'How bright it is. A point and a spot fall off with distance, a sun does not' },
+    { key: 'soft', label: 'softness', default: 0.4, hint: 'The size of the light (its radius in Blender): a bigger one has softer shadows, and a spot a softer edge' },
+    { key: 'cone', label: 'cone', default: 0.32, kinds: ['spot'], format: (v) => `${Math.round(10 + 110 * v)}°`, hint: 'How wide the spot opens' },
+    { key: 'z', label: 'depth', default: 0.5, format: depthWords, hint: 'Where it stands, from behind the glass to in front of it' },
+  ];
+  const lightFields = lightControls.map((control) => ({
+    control,
+    ...(control.type === 'choice' ? choice(control, lightApp, () => {}) : control.type === 'light' ? discField(control, lightApp, () => {}) : slider(control, lightApp, () => {})),
+  }));
+  const lampField = slider(byKey('lamp'), app, refresh);
+  const powerOff = h('button', { type: 'button', class: 'pill', onclick: () => rig.edit(theLight(), { on: !theLight().on }) }, 'turn off');
+  const removeOne = h('button', { type: 'button', class: 'pill', onclick: () => app.removeLight(theLight()) }, 'remove');
+  const lightRows = h('div', { class: 'rows' }, lampField.el, lightFields.map((f) => f.el),
+    h('div', { class: 'actions light-actions' }, powerOff, removeOne));
+  const lightName = h('span', { class: 'micro colour-name' });
+  const lightChips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Lights' });
+  const lampChip = h('button', { type: 'button', class: 'chip chip-look', title: 'The studio lamp, up and to the left', onclick: () => rig.select(rig.selected === 'lamp' ? null : 'lamp') }, icon('lamp'), h('span', {}, 'lamp'));
+  const addChip = h('button', { type: 'button', class: 'chip chip-look chip-save', title: 'Add a light (L)', 'aria-keyshortcuts': 'L', onclick: () => app.addLight() }, icon('save'), h('span', {}, 'light'));
+  let drawnLights = null;
+  let shownLight = null;
+  function drawLights() {
+    const drawn = rig.list.map((l) => l.kind).join() + rig.full;
+    if (drawn !== drawnLights) {
+      drawnLights = drawn;
+      const focused = [...lightChips.children].indexOf(document.activeElement);
+      lightChips.replaceChildren(lampChip, ...rig.list.map((light, i) => h('button', {
+        type: 'button', class: 'chip chip-look chip-light',
+        onclick: () => { const l = rig.list[i]; rig.select(rig.selected === l ? null : l); },
+      }, icon(light.kind), h('span', {}, String(i + 1)))), ...(rig.full ? [] : [addChip]));
+      lightChips.children[focused]?.focus({ preventScroll: true });
+    }
+    lampChip.setAttribute('aria-pressed', String(rig.selected === 'lamp'));
+    rig.list.forEach((light, i) => {
+      const chip = lightChips.children[i + 1];
+      chip.setAttribute('aria-pressed', String(rig.selected === light));
+      chip.setAttribute('aria-label', `${light.kind} light ${i + 1}${light.on ? '' : ', off'}`);
+      chip.classList.toggle('off', !light.on);
+      chip.style.setProperty('--light', light.colour === 'white' ? 'currentColor' : light.colour);
+    });
+  }
+  function syncLights() {
+    drawLights();
+    const light = theLight();
+    if (light !== shownLight) edgePicker?.close({ instant: true });
+    shownLight = light;
+    lightRows.hidden = !rig.selected;
+    lampField.el.hidden = rig.selected !== 'lamp';
+    lampField.sync();
+    for (const { el, control, sync } of lightFields) {
+      el.hidden = !light || (control.kinds && !control.kinds.includes(light.kind));
+      if (light) sync();
+    }
+    powerOff.parentElement.hidden = !light;
+    powerOff.textContent = light?.on === false ? 'turn on' : 'turn off';
+    lightName.textContent = light ? `${light.kind} ${rig.list.indexOf(light) + 1}` : rig.selected === 'lamp' ? 'studio lamp' : '';
+  }
+  const lights = h('section', {}, h('div', { class: 'section-head' }, h('h2', { class: 'micro' }, 'Lights'), lightName), lightChips, lightRows);
+  fields.push({ el: lights, control: { key: 'lights' }, sync: syncLights });
+
   // Record opens the record window, where the frame is chosen and an image or a video is made.
   const share = section('Share', h('div', { class: 'actions' }, record, copy));
 
-  const tuneGroups = [...new Set(controls.map((c) => c.group))].filter((g) => g !== 'Colour' && g !== 'Output');
+  // The glass comes right under the library: choose the shape, then move the particles inside it. So it
+  // leaves Fine-tune's Glass rows.
+  const shape = section('Shape', field(byKey('shape'), true));
+
+  const tuneGroups = [...new Set(controls.map((c) => c.group))].filter((g) => g !== 'Colour' && g !== 'Output' && g !== 'Lights');
   const tune = h('div', { class: 'tune', id: 'fine-tune' }, tuneGroups.map((group) =>
     h('section', {},
       h('h3', { class: 'micro' }, group),
-      h('div', { class: 'rows' }, controls.filter((c) => c.group === group && !c.hidden).map((c) => field(c))))));
+      h('div', { class: 'rows' }, controls.filter((c) => c.group === group && !c.hidden && c.key !== 'shape').map((c) => field(c))))));
   // Fine-tune is always open: every other control, under its own title after the everyday ones.
   const tuneSection = section('Fine-tune', tune);
   tuneSection.classList.add('tune-section');
@@ -1326,7 +1515,7 @@ export function createUI(app) {
   // On a phone the sheet is the page's foot, so the studio's credit closes it, centred (style.css shows it
   // there and hides the page's own).
   const sheetCredit = h('div', { class: 'sheet-credit' }, document.querySelector('.credit .designed').cloneNode(true));
-  panel.append(grabber, head, quick, look, colour, share, tuneSection,
+  panel.append(grabber, head, quick, librarySection, shape, look, colour, lights, share, tuneSection,
     h('p', { class: 'micro keys' }, 'Space pause · R randomize · H hide'), sheetCredit);
   fields.forEach((f) => f.sync());
   refresh();
@@ -1649,6 +1838,16 @@ export function createUI(app) {
     return { x: shown.offsetWidth + 16, y: 0 };
   }
 
+  // The part of the page the lights may be dragged in: clear of the panel (or the sheet).
+  function free() {
+    const shown = shownPanel();
+    const edge = 22;
+    const box = { left: edge, top: edge, right: innerWidth - edge, bottom: innerHeight - edge };
+    if (shown && phone()) box.bottom = shown.offsetTop - edge;
+    else if (shown) box.right = shown.offsetLeft - edge;
+    return box;
+  }
+
   // The height the cube has to itself: on a phone with the sheet up, the room between the name and the
   // sheet (it keeps to about three quarters of it: view.js); everywhere else the whole screen.
   function room() {
@@ -1723,6 +1922,7 @@ export function createUI(app) {
       shuffle(true);
     }
     else if (key === 's') saveImage();
+    else if (key === 'l' && !embedded) app.addLight();
     else if (key === 'h' && !embedded) setOpen(panel.hasAttribute('data-hidden'), true);
   });
 
@@ -1766,5 +1966,5 @@ export function createUI(app) {
   // The smoke's colours for the edges' disc (main.js wear).
   const showEdgeRamp = (rgb, white) => fields.find((f) => f.control?.key === 'edges')?.showRamp(rgb, white);
 
-  return { reserve, room, frameBox, get recordOpen() { return recordOpen; }, toast, lightHints, showColours, showEdgeRamp, pickImage: () => fileInput.click(), sync: () => fields.forEach((f) => f.sync()) };
+  return { reserve, room, free, frameBox, syncLights, showScene, get recordOpen() { return recordOpen; }, get panelShown() { return shownPanel() !== null; }, toast, lightHints, showColours, showEdgeRamp, pickImage: () => fileInput.click(), sync: () => { fields.forEach((f) => f.sync()); refresh(); } };
 }
