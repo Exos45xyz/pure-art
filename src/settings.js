@@ -25,6 +25,10 @@ export const controls = [
   { group: 'Motion', key: 'turbulence', label: 'turbulence', hint: 'How many small eddies ride on the big swirls' },
   { group: 'Motion', key: 'twist', label: 'twist', hint: 'Winds the strands into a helix: the top turns one way, the bottom the other' },
   { group: 'Motion', key: 'spread', label: 'spread', hint: 'Each grain wanders on its own, puffing thin sheets into soft clouds' },
+  { group: 'Motion', key: 'wake', label: 'wake', hint: 'Eddies that go on turning behind your hand when you stir the smoke' },
+  // What a finger does on the glass. A mouse always stirs as it hovers and turns as it drags.
+  { group: 'Motion', key: 'touch', label: 'touch', type: 'choice', look: false, link: true,
+    options: [['turn', 'turn'], ['stir', 'stir']], hint: 'On a touch screen: fingers turn the glass (two zoom), or every finger stirs the smoke' },
 
   // Pulls the smoke to the pointer as it comes near (simulation.js). Not in the panel: a page that lays the
   // smoke over itself turns it on in its link (README › Embed it).
@@ -48,6 +52,9 @@ export const controls = [
 
   { group: 'Light', key: 'brightness', label: 'brightness', hint: 'How bright the smoke is' },
   { group: 'Light', key: 'shadows', label: 'shadows', hint: 'How dense the smoke is to the light: how deep its shadows fall' },
+  { group: 'Light', key: 'detail', label: 'shadow detail', type: 'choice', options: [['soft', 'soft'], ['fine', 'fine']],
+    hint: 'Fine gives narrow folds their own shadows, and takes more work' },
+  { group: 'Light', key: 'relief', label: 'relief', hint: 'The light reads the smoke as one body: a lit side, a shadow side and dark folds' },
   { group: 'Light', key: 'glow', label: 'glow', hint: 'The soft glow around the brightest smoke' },
   { group: 'Light', key: 'film', label: 'film grain', hint: 'Film grain over the picture' },
 
@@ -62,14 +69,16 @@ export const controls = [
     options: [[256, '65k'], [512, '262k'], [708, '500k'], [1024, '1m'], [1448, '2m']],
     hint: 'How many grains: more is finer, and more work for the computer' },
   { group: 'Particles', key: 'grain', label: 'size', hint: 'How big each grain is' },
+  { group: 'Particles', key: 'shutter', label: 'shutter', hint: 'Motion blur: fast grains stretch into silk along their path, slow ones stay dots' },
+  { group: 'Particles', key: 'body', label: 'body', hint: 'From light to matter: at 0 grains add up and glow, at 100 they hide each other like sand' },
   { group: 'Particles', key: 'blur', label: 'blur', hint: 'Depth of field: grains away from the focus open into soft discs' },
   { group: 'Particles', key: 'focus', label: 'focus', needs: 'blur', hint: 'Where the focus sits, front to back. Rests while blur is 0' },
 
   // Where the camera is: free to turn (orbit), or holding a view (view.js). Dragging lets go of a view.
   // Yours like the shape: no look changes it, and the link carries it.
   { group: 'Camera', key: 'view', label: 'view', type: 'choice', look: false, link: true,
-    options: [['orbit', 'orbit'], ['front', 'front'], ['side', 'side'], ['top', 'top'], ['corner', 'corner']],
-    hint: 'Orbit turns with the spin and your hand. The others glide to that angle and hold it; drag to let go' },
+    options: [['orbit', 'orbit'], ['front', 'front'], ['side', 'side'], ['top', 'top'], ['corner', 'corner'], ['macro', 'macro']],
+    hint: 'Orbit turns with the spin and your hand. The others glide to that angle and hold it; drag to let go. Macro drifts close in, through a shallow lens' },
   { group: 'Camera', key: 'spin', label: 'spin', rests: (state) => state.view !== 'orbit',
     hint: 'How fast the glass turns. Rests while the camera holds a view' },
   { group: 'Camera', key: 'lens', label: 'lens', type: 'choice', options: [['flat', 'flat'], ['depth', 'depth']],
@@ -89,6 +98,8 @@ export const controls = [
 // The studio look every other look starts from.
 const base = {
   source: 'volume', motion: 'flow', flow: 0.45, turbulence: 0.5, twist: 0, spread: 0, magnet: 0, repel: 0, gather: 0, pulse: 0, escape: 0, rebound: 0.5, beat: 0.5, speed: 0.5,
+  // Version 2's, all off: every look from version 1 is drawn as it was.
+  shutter: 0, relief: 0, body: 0, detail: 'soft', wake: 0,
   brightness: 0.5, shadows: 0.6, glow: 0.35, film: 0.35,
   grain: 0.4, blur: 0, focus: 0.5, spin: 0.2, lens: 'depth', edges: 'white',
 };
@@ -126,7 +137,13 @@ export const presets = {
   // the glass, where it slams, presses flat and springs back, for as long as it runs (simulation.js).
   rebound: { ...original, motion: 'rebound', brightness: 0.55, shadows: 0.45, grain: 0.52 },
   smoke: {},
+  // Version 2's two. silk: pure's smoke still made of light, with the shutter open and a side to the light.
+  silk: { ...pure, flow: 0.5, turbulence: 0.4, brightness: 0.56, shadows: 0.6, glow: 0.22, film: 0.3, grain: 0.34, shutter: 0.6, relief: 0.7, detail: 'fine', wake: 0.6 },
+  // matter: grains that hide each other, lit as one body, on plain black.
+  matter: { ...pure, flow: 0.42, turbulence: 0.42, brightness: 0.52, shadows: 0.45, glow: 0.08, film: 0.3, grain: 0.3, shutter: 0.35, relief: 0.9, body: 1, detail: 'fine', wake: 0.7 },
 };
+// The look version 2 opens in.
+export const OPENING = 'matter';
 
 // The looks that start the camera where the reference clip starts (the original and its two shapes).
 export const clipLooks = ['original', 'ribbon', 'veil', 'rebound'];
@@ -139,7 +156,7 @@ export function presetValues(name) {
 // glacier blues, the deep blue under them and the charcoal of the rock they were sampled from (a picture of
 // ice on dark rock), which sinks into the black studio as the rock does in the picture.
 export const DEFAULT_GRADIENT = 'g:ffffff@0~90,5a89a1@48,3b637e@66,204058@84,2c2b2d@100';
-export const defaults = { ...presetValues('original'), particles: 1024, format: 'screen', colour: DEFAULT_GRADIENT, shape: 'cube', view: 'orbit', lamp: 1, lights: '', length: 8, loop: 'loop', fps: 60 };
+export const defaults = { ...presetValues('original'), particles: 1024, format: 'screen', colour: DEFAULT_GRADIENT, shape: 'cube', touch: 'turn', view: 'orbit', lamp: 1, lights: '', length: 8, loop: 'loop', fps: 60 };
 for (const c of controls) c.default = defaults[c.key];
 
 const lookKeys = controls.filter((c) => c.look !== false).map((c) => c.key);
@@ -297,7 +314,8 @@ export function cleanLook(values) {
 }
 
 // The link carries every look control that differs from its default: #flow=0.62&edges=red
-export const readHash = () => readLink(location.hash.slice(1));
+// An address without one opens in version 2's look, except in a page that embeds it, which keeps what it had (an empty look in a link is the original's: look=original).
+export const readHash = () => (location.hash.length > 1 || new URLSearchParams(location.search).has('embed') ? readLink(location.hash.slice(1)) : { ...defaults, ...presetValues(OPENING) });
 // A link's text as a whole state.
 export function readLink(text) {
   const state = { ...defaults };
@@ -336,7 +354,7 @@ export function writeHash(state) {
     return;
   }
   hashWritten = performance.now();
-  const hash = linkOf(state);
+  const hash = linkOf(state) || 'look=original';
   try { history.replaceState(null, '', hash ? `#${hash}` : location.pathname + location.search); } catch {}
 }
 // And a state as a link's text.

@@ -1,6 +1,6 @@
 {
   "name": "pure-art",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Particle smoke in a glass cube. A free, open-source three.js toy by Pure Studio.",
   "type": "module",
   "license": "MIT",

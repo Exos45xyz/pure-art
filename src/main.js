@@ -14,7 +14,7 @@ import { compileAhead } from './compile.js';
 import { RAMP, createCube } from './cube.js';
 import { MOST_SIDES, glasses, rimOf, shapeIndex } from './glass.js';
 import { GradeShader } from './grade.js';
-import { createSimulation } from './simulation.js';
+import { EDDIES, HANDS, createSimulation } from './simulation.js';
 import { beatPeriod, breathAt, clipLooks, controls, isGradient, linkOf, lookOf, readGradient, readHash, readLink, readRig, rgbAt, spinRate, timeScale, writeHash } from './settings.js';
 import { createLightHandles, createRig } from './light.js';
 import { createLighting, createSmoke } from './smoke.js';
@@ -72,13 +72,21 @@ state.particles = coarse ? 256 : 1024;
 const askedGrains = Number(asked.get('grains'));
 if (embedded && !coarse && controls.find((c) => c.key === 'particles').options.some(([n]) => n === askedGrains)) state.particles = askedGrains;
 let qualityCheck = coarse ? null : { frames: 0, time: 0 };
+// A look or a view can ask for more than the one before, so each is watched again, unless you have
+// chosen the grains yourself.
+let grainsChosen = false;
+const watchQuality = () => { if (!coarse) qualityCheck = { frames: 0, time: 0 }; };
+// How much of the screen's own resolution is drawn. Macro is mostly blur, so half is plenty; a look that is still
+// slow with fewer grains gets 70%. Only the screen: a picture or a video is always drawn in full.
+let eased70 = false;
+const screenRatio = () => Math.max(1, Math.min(devicePixelRatio, 2) * (view.macro ? 0.5 : eased70 ? 0.7 : 1));
 // Reduced motion: no turning camera and no breathing blasts unless a shared link asks for them.
 if (reducedMotion() && !location.hash.includes('spin=')) state.spin = 0;
 if (reducedMotion() && !location.hash.includes('pulse=')) state.pulse = 0;
 
 // The shaders read eased copies of the sliders, so every change glides instead of jumping.
 const live = { ...state, colourMix: 0 };
-const eased = ['flow', 'turbulence', 'twist', 'spread', 'gather', 'pulse', 'escape', 'rebound', 'beat', 'speed', 'brightness', 'shadows', 'glow', 'film', 'grain', 'blur', 'focus', 'spin', 'lamp', 'magnet', 'repel'];
+const eased = ['flow', 'turbulence', 'twist', 'spread', 'gather', 'pulse', 'escape', 'rebound', 'beat', 'speed', 'brightness', 'shadows', 'glow', 'film', 'grain', 'blur', 'focus', 'spin', 'lamp', 'magnet', 'repel', 'shutter', 'relief', 'body', 'wake'];
 
 // Every change goes into the address bar, and the library shows which of its scenes is on.
 function remember() {
@@ -94,7 +102,7 @@ const view = createView(canvas, () => {
   state.view = 'orbit';
   ui.sync();
   remember();
-});
+}, () => state.touch === 'stir');
 view.setLens(state.lens);
 // One lamp, and the lights you add, light the smoke and the cube's edges alike.
 const rig = createRig(state.lights, (what) => {
@@ -104,6 +112,7 @@ const rig = createRig(state.lights, (what) => {
   if (what !== 'select') remember();
 });
 const lighting = createLighting(accumulate);
+lighting.setDetail(state.detail);
 const cube = createCube(lighting);
 // Put the smoke, its light and the edges in this glass. The simulation sees live.shape on its next step.
 function wearShape(name) {
@@ -249,7 +258,7 @@ function make(size) {
     smoke.dispose();
   }
   simulation = createSimulation(renderer, size);
-  smoke = createSmoke(size, lighting);
+  smoke = createSmoke(size, lighting, accumulate);
   if (colours) smoke.setColours(colours.map, colourGain(colours.image));
   scene.add(smoke.object);
 }
@@ -313,6 +322,12 @@ step('grains');
 const composer = new EffectComposer(renderer, new WebGLRenderTarget(1, 1, { type: accumulate }));
 const renderPass = new RenderPass(scene, view.camera);
 composer.addPass(renderPass);
+// The grains as matter go over the additive ones, before the glow (smoke.js, body).
+const drawGrains = renderPass.render.bind(renderPass);
+renderPass.render = (gl, write, read, ...rest) => {
+  drawGrains(gl, write, read, ...rest);
+  smoke.renderMatter(gl, renderPass.camera, read);
+};
 // A low threshold on purpose: the glow gives the grains a soft body of smoke around them.
 const bloom = new UnrealBloomPass(new Vector2(256, 256), 0.4, 0.45, 0.08);
 // All the grains in one point (as a page opens) can pass what the buffers hold: an infinite spot would spread
@@ -406,7 +421,7 @@ function fitScreen(instant = false) {
   // In the record window the canvas becomes the frame of the file: you see what is saved.
   const framed = ui.recordOpen;
   document.body.classList.toggle('framed', framed);
-  const ratio = Math.min(devicePixelRatio, 2);
+  const ratio = screenRatio();
   if (framed) {
     const box = ui.frameBox(aspects[state.format] ?? innerWidth / innerHeight);
     Object.assign(canvas.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
@@ -456,7 +471,7 @@ const raycaster = new Raycaster();
 const facing = new Plane();
 const hit = new Vector3();
 const lastHit = new Vector3();
-const stir = { origin: new Vector3(), direction: new Vector3(), velocity: new Vector3(), magnet: 0, repel: 0, at: new Vector3(), along: new Vector3(0, 0, -1) };
+const stir = { origin: new Vector3(), direction: new Vector3(), velocity: new Vector3(), magnet: 0, repel: 0, at: new Vector3(), along: new Vector3(0, 0, -1), hands: [], eddies: [] };
 let hasLastHit = false;
 
 // Where the pointer is, from a page that holds the smoke in a frame it can't feel through (bare): its own
@@ -484,10 +499,71 @@ canvas.addEventListener('pointermove', (e) => {
   pointer.x = ((e.clientX - box.left) / box.width) * 2 - 1;
   pointer.y = -((e.clientY - box.top) / box.height) * 2 + 1;
   pointer.inside = e.pointerType === 'mouse';
+  const hand = hands.get(e.pointerId);
+  if (hand) Object.assign(hand, { x: pointer.x, y: pointer.y });
 });
+// Fingers that stir (touch: stir), each on its own.
+const hands = new Map();
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' || state.touch !== 'stir' || hands.size >= HANDS) return;
+  canvas.setPointerCapture(e.pointerId);
+  const box = canvas.getBoundingClientRect();
+  hands.set(e.pointerId, {
+    x: ((e.clientX - box.left) / box.width) * 2 - 1, y: 1 - ((e.clientY - box.top) / box.height) * 2,
+    at: new Vector3(), along: new Vector3(0, 0, -1), velocity: new Vector3(), trail: null, down: true, placed: false,
+  });
+});
+for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(end, (e) => { const hand = hands.get(e.pointerId); if (hand) hand.down = false; });
+}
 canvas.addEventListener('pointerleave', () => { pointer.inside = false; hasLastHit = false; });
 
+// A stroke leaves eddies behind it, one to each side in turn, as an oar does. They drift on a little, spin
+// down over a few seconds, and the oldest gives way to the newest.
+const side = new Vector3();
+const mouseTrail = { last: null, side: 1 };
+function leaveEddies(trail, at, velocity, away) {
+  const speed = velocity.length();
+  if (live.wake < 0.002 || speed < 0.5) return;
+  if (trail.last && trail.last.distanceTo(at) < 0.17) return;
+  trail.last = (trail.last ?? new Vector3()).copy(at);
+  trail.side = -(trail.side ?? 1);
+  side.crossVectors(away, velocity).normalize().multiplyScalar(0.12 * trail.side);
+  stir.eddies.push({ at: at.clone().add(side), move: velocity.clone().multiplyScalar(0.1), turn: trail.side * Math.min(speed, 4) * 4.2 * live.wake });
+  if (stir.eddies.length > EDDIES) stir.eddies.shift();
+}
+const away = new Vector3();
+const handHit = new Vector3();
+function updateHands(dt) {
+  const camera = view.camera;
+  camera.getWorldDirection(away).negate();
+  for (const eddy of stir.eddies) {
+    eddy.turn *= Math.exp(-dt * 0.75);
+    eddy.at.addScaledVector(eddy.move, dt);
+    eddy.move.multiplyScalar(Math.exp(-dt * 1.2));
+  }
+  stir.eddies = stir.eddies.filter((e) => Math.abs(e.turn) > 0.15);
+  if (dt > 0) for (const [id, hand] of hands) {
+    if (hand.down) {
+      raycaster.setFromCamera(new Vector2(hand.x, hand.y), camera);
+      facing.setFromNormalAndCoplanarPoint(away, new Vector3());
+      if (raycaster.ray.intersectPlane(facing, handHit)) {
+        if (hand.placed) hand.velocity.lerp(handHit.clone().sub(hand.at).divideScalar(dt).clampLength(0, 6), 1 - Math.exp(-dt * 18));
+        hand.at.copy(handHit);
+        hand.along.copy(raycaster.ray.direction);
+        hand.placed = true;
+        leaveEddies(hand.trail ??= {}, hand.at, hand.velocity, away);
+      }
+    } else {
+      hand.velocity.multiplyScalar(Math.exp(-dt * 6));
+      if (hand.velocity.lengthSq() < 0.01) hands.delete(id);
+    }
+  }
+  stir.hands = [...hands.values()];
+}
+
 function updateStir(dt) {
+  updateHands(dt);
   const active = pointer.inside && !view.dragging && !exporting && dt > 0;
   if (active) {
     const camera = view.camera;
@@ -497,6 +573,7 @@ function updateStir(dt) {
       if (hasLastHit) {
         const v = hit.clone().sub(lastHit).divideScalar(dt).clampLength(0, 6);
         stir.velocity.lerp(v.multiplyScalar(0.9), 1 - Math.exp(-dt * 18));
+        leaveEddies(mouseTrail, hit, stir.velocity, away);
       }
       lastHit.copy(hit);
       hasLastHit = true;
@@ -675,7 +752,7 @@ function overGlass() {
 function render(dt) {
   const camera = view.camera;
   renderPass.camera = camera;
-  smoke.update(simulation, live, output.height * output.ratio, camera);
+  smoke.update(simulation, live, output.height * output.ratio, camera, view.macro);
   smoke.setOutline(cubeOutline(camera, output.width * output.ratio, output.height * output.ratio));
   const { radius } = glasses[live.shape];
   smoke.setCircle(radius ? sphereOutline(camera, radius, output.width * output.ratio, output.height * output.ratio) : null);
@@ -697,7 +774,8 @@ function render(dt) {
   grade.uniforms.uBlack.value = bare ? 1 : 0;
 
   // The cube's frame is a plain stroke, lit by the lamp and hidden by the smoke in front of it.
-  cube.update(state.edges, camera, exporting || !rendered ? Infinity : dt, grade.uniforms.uExposure.value);
+  // Close in, a sharp line in front of a blurred picture would give the lens away.
+  cube.update(view.macro ? 'off' : state.edges, camera, exporting || !rendered ? Infinity : dt, grade.uniforms.uExposure.value);
   rendered = true;
   renderer.setClearColor(0x000000, 1);
   composer.render(dt);
@@ -725,7 +803,7 @@ function layKeptFrame(opacity) {
   renderer.render(stillScene, stillCamera);
 }
 function takeCut() {
-  const { lens, original, shape } = cut.pending;
+  const { lens, original, shape, view: seen } = cut.pending;
   cut.pending = null;
   if (rendered && !exporting) {
     keepFrame();
@@ -733,6 +811,15 @@ function takeCut() {
   }
   if (lens) view.setLens(lens);
   if (shape) wearShape(shape);
+  if (seen) {
+    view.setView(seen);
+    if (!exporting && output.ratio !== screenRatio()) {
+      const { fade } = cut;
+      output.ratio = screenRatio();
+      applyOutput();
+      cut.fade = fade; // the kept frame is laid over the whole screen, whatever its size
+    }
+  }
   if (original) {
     view.original();
     clock = 0;
@@ -754,6 +841,8 @@ function tick(now) {
   const k = 1 - Math.exp(-dt * 10);
   for (const key of eased) live[key] += (state[key] - live[key]) * k;
   live.motion = state.motion;
+  lighting.setDetail(state.detail);
+
   rig.ease(k);
   live.colourMix += ((state.colour !== 'white' && colours ? 1 : 0) - live.colourMix) * (1 - Math.exp(-dt * 6));
 
@@ -784,7 +873,7 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 
-// Over the first two seconds, a computer that stays under 45 fps drops to 500k grains.
+// Over the first two seconds, and the two after a new look or view, a computer that stays under 45 fps drops to 500k grains.
 function checkQuality(dt) {
   if (!qualityCheck || document.hidden) return;
   qualityCheck.frames++;
@@ -793,9 +882,16 @@ function checkQuality(dt) {
   if (qualityCheck.time < 2) return;
   const fps = (qualityCheck.frames - 20) / qualityCheck.time;
   qualityCheck = null;
-  if (fps < 45 && state.particles === 1024) {
+  if (fps >= 45 || exporting) return;
+  if (state.particles === 1024 && !grainsChosen) {
     app.set('particles', 708);
+    grainsChosen = false;
     ui.sync();
+    watchQuality(); // and see whether that was enough
+  } else if (!eased70 && !view.macro) {
+    eased70 = true;
+    output.ratio = screenRatio();
+    applyOutput();
   }
 }
 
@@ -830,7 +926,11 @@ async function renderVideo(job, { length, loop, fps }) {
   // The crossfade: a second, or a quarter of a short loop.
   const blend = loop ? Math.round(Math.min(1, seconds / 4) * fps) * stride : 0;
   const start = view.theta;
+  const drift = view.macroTime;
+  // The macro camera goes out and comes back over a loop, at its own pace; a single take just goes on.
+  const round = steps * STEP;
   const turn = (i) => {
+    view.macroTime = drift + (loop ? (round / (2 * Math.PI)) * Math.sin((i / steps) * 2 * Math.PI) : i * STEP);
     view.turnTo(start + omega * i * STEP);
     view.update(0, 0);
   };
@@ -943,12 +1043,16 @@ const app = {
     }
     if (key === 'particles') {
       qualityCheck = null;
+      grainsChosen = true;
       build(value);
     }
     if (key === 'lens') cut.pending = { ...cut.pending, lens: value };
     // The new glass crossfades in; the view glides there, or is simply there with reduced motion.
     if (key === 'shape') cut.pending = { ...cut.pending, shape: value };
-    if (key === 'view') view.setView(value, reducedMotion());
+    if (key === 'view') watchQuality();
+    // Into the macro view and out of it is a cut (crossfaded): the two cameras have nothing between them.
+    if (key === 'view' && (value === 'macro' || was === 'macro')) cut.pending = { ...cut.pending, view: value };
+    else if (key === 'view') view.setView(value, reducedMotion());
     if (key === 'format') {
       ui.sync();
       app.reframe(true);
@@ -959,6 +1063,13 @@ const app = {
     // The colour is put on through set (it loads and fades the palette); the panel decides when a look's
     // colour comes and goes (ui.js applyLook).
     for (const [key, value] of Object.entries(values)) if (key !== 'particles' && key !== 'format' && key !== 'colour') state[key] = value;
+    // A lighter look gets the full resolution back.
+    if (eased70) {
+      eased70 = false;
+      output.ratio = screenRatio();
+      applyOutput();
+    }
+    watchQuality();
     // The original looks start the camera where the reference clip starts. Both moves crossfade.
     if (state.lens !== view.lens) cut.pending = { ...cut.pending, lens: state.lens };
     if (clipLooks.includes(look)) cut.pending = { ...cut.pending, original: true };
@@ -972,7 +1083,7 @@ const app = {
     const worn = state.colour;
     const next = readLink(link);
     app.apply(lookOf(next));
-    for (const key of ['colour', 'shape', 'view', 'lamp']) app.set(key, next[key]);
+    for (const key of ['colour', 'shape', 'touch', 'view', 'lamp']) app.set(key, next[key]);
     rig.load(readRig(next.lights));
     ui.sync();
     return () => {

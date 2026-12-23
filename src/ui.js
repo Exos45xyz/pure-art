@@ -1,5 +1,5 @@
 import { download, stamp } from './capture.js';
-import { DEFAULT_GRADIENT, DEFAULT_PLAIN, LIGHT_KINDS, cleanLook, controls, defaults, gradientValue, hexOf, isGradient, isPlain, linkOf, lookCode, lookOf, matchingPreset, plainValue, presets, presetValues, readGradient, readLink, rgbAt, sameLook, shuffled } from './settings.js';
+import { DEFAULT_GRADIENT, DEFAULT_PLAIN, LIGHT_KINDS, OPENING, cleanLook, controls, defaults, gradientValue, hexOf, isGradient, isPlain, linkOf, lookCode, lookOf, matchingPreset, plainValue, presets, presetValues, readGradient, readLink, rgbAt, sameLook, shuffled } from './settings.js';
 import { library } from './library.js';
 
 const h = (tag, attrs = {}, ...children) => {
@@ -568,6 +568,8 @@ export function createUI(app) {
     ribbon: '<path d="M1.3 4.4c1.9-2.3 3.4 2.3 4.7 0s2.8-2.3 4.7 0M1.3 7.9c1.9-2.3 3.4 2.3 4.7 0s2.8-2.3 4.7 0"/>',
     veil: '<path d="M1.5 3.4q4.5-2.2 9 0M1.5 6.2q4.5-2.2 9 0M1.5 9q4.5-2.2 9 0"/>',
     rebound: '<rect x="1.4" y="1.4" width="9.2" height="9.2" rx="1.6"/><path d="M3.2 3.6 6 8.4l2.8-4.8"/>',
+    silk: '<path d="M1.4 9.6C4 9.6 4 2.4 10.6 2.4M1.4 7C3.6 7 3.4 1.6 7.6 1.6M4.2 10.4c2.8 0 2.4-5 6.4-5"/>',
+    matter: '<circle cx="3.6" cy="3.8" r="1.9"/><circle cx="8.4" cy="3.8" r="1.9"/><circle cx="6" cy="8" r="1.9"/>',
     smoke: '<path d="M3.4 9.3h5.3a2.1 2.1 0 0 0 .3-4.2 2.9 2.9 0 0 0-5.5.7 1.8 1.8 0 0 0-.1 3.5z"/>',
     // The lights: the studio's lamp, a point in the ring it lights, a spot's cone, a sun with its rays.
     lamp: '<path d="M3.2 6.6 4.6 1.8h2.8l1.4 4.8zM6 6.6v3.6M4.2 10.2h3.6"/>',
@@ -1398,7 +1400,7 @@ export function createUI(app) {
   const tune = h('div', { class: 'tune', id: 'fine-tune' }, tuneGroups.map((group) =>
     h('section', {},
       h('h3', { class: 'micro' }, group),
-      h('div', { class: 'rows' }, controls.filter((c) => c.group === group && !c.hidden && c.key !== 'shape').map((c) => field(c))))));
+      h('div', { class: 'rows' }, controls.filter((c) => c.group === group && !c.hidden && c.key !== 'shape' && (c.key !== 'touch' || navigator.maxTouchPoints > 0)).map((c) => field(c))))));
   // Fine-tune is always open: every other control, under its own title after the everyday ones.
   const tuneSection = section('Fine-tune', tune);
   tuneSection.classList.add('tune-section');
@@ -1485,7 +1487,7 @@ export function createUI(app) {
       type: 'button', class: 'pill pill-randomize', title: 'Randomize (R)', 'aria-keyshortcuts': 'R',
       onclick: (e) => { rollDie(e.detail === 0); shuffle(); },
     }, die, 'randomize', h('kbd', { class: 'key micro', 'aria-hidden': 'true' }, 'R')),
-    h('button', { type: 'button', class: 'pill', onclick: () => applyLook(presetValues('original'), 'original') }, 'reset'));
+    h('button', { type: 'button', class: 'pill', onclick: () => applyLook(presetValues(OPENING), OPENING) }, 'reset'));
   // The die rolls: a quarter turn (a die looks the same each quarter) that lands on a new face, never the
   // one it showed, so the icon says a new random look came up. From a key: the new face, without the turn.
   const PIPS = [null,

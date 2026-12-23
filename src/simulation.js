@@ -1,6 +1,6 @@
 import {
   BufferAttribute, Camera, CustomBlending, FloatType, HalfFloatType, InstancedBufferGeometry, LinearFilter, Mesh, OneFactor,
-  PlaneGeometry, Points, Scene, ShaderMaterial, Vector3, WebGLRenderTarget,
+  PlaneGeometry, Points, Scene, ShaderMaterial, Vector3, Vector4, WebGLRenderTarget,
 } from 'three';
 import { GPUComputationRenderer } from 'three/addons/misc/GPUComputationRenderer.js';
 import { compileAhead } from './compile.js';
@@ -45,6 +45,10 @@ vec3 centre(float k, float t) {
 float body(float seed) { return floor(fract(seed * 7.13) * 2.0); }
 `;
 
+// Fingers on the glass, and the eddies a stroke leaves turning behind it.
+export const HANDS = 10;
+export const EDDIES = 12;
+
 // How the smoke moves (the motion setting): 0 = carried by the current, 1 = rebound (velocityShader).
 const rebounding = /* glsl */ `
 uniform float uMotion;
@@ -68,6 +72,12 @@ uniform vec3 uMagnetAt;
 uniform vec3 uMagnetAlong;
 uniform float uIntro;
 uniform vec3 uHeart;
+uniform int uHands;
+uniform vec3 uHandAt[${HANDS}];
+uniform vec3 uHandAlong[${HANDS}];
+uniform vec3 uHandMove[${HANDS}];
+uniform int uEddies;
+uniform vec4 uEddy[${EDDIES}]; // where it is; w = how fast it turns, and which way
 
 ${noise}
 ${hash}
@@ -163,6 +173,21 @@ void main() {
   vec3 q = p - uRayOrigin;
   vec3 across = q - uRayDirection * dot(q, uRayDirection);
   target += uStir * exp(-dot(across, across) * 16.0);
+
+  // So does every finger, each around its own.
+  for (int i = 0; i < ${HANDS}; i++) {
+    if (i >= uHands) break;
+    vec3 h = p - uHandAt[i];
+    h -= uHandAlong[i] * dot(h, uHandAlong[i]);
+    target += uHandMove[i] * exp(-dot(h, h) * 16.0);
+  }
+  // The eddies go on turning after the hand has gone, about the way the camera looks.
+  for (int i = 0; i < ${EDDIES}; i++) {
+    if (i >= uEddies) break;
+    vec3 h = p - uEddy[i].xyz;
+    h -= uTowardCamera * dot(h, uTowardCamera);
+    target += cross(uTowardCamera, h) * uEddy[i].w * exp(-dot(h, h) * 18.0);
+  }
 
   // The magnet draws the smoke to the line under the pointer, circling a little as it comes in. Within a
   // third of a unit of it the smoke is free, so a body forms there and goes on folding instead of collapsing
@@ -466,6 +491,12 @@ export function createSimulation(renderer, size) {
     uEnergy: { value: 1 },
     uHold: { value: 1 },
     uTowardCamera: { value: new Vector3(0, 0, 1) },
+    uHands: { value: 0 },
+    uHandAt: { value: Array.from({ length: HANDS }, () => new Vector3()) },
+    uHandAlong: { value: Array.from({ length: HANDS }, () => new Vector3(0, 0, -1)) },
+    uHandMove: { value: Array.from({ length: HANDS }, () => new Vector3()) },
+    uEddies: { value: 0 },
+    uEddy: { value: Array.from({ length: EDDIES }, () => new Vector4()) },
     uEscape: { value: 0 },
     uShape: { value: 0 },
     uSource: { value: 0 },
@@ -634,10 +665,20 @@ export function createSimulation(renderer, size) {
         vu.uRepel.value = stir.repel;
         vu.uMagnetAt.value.copy(stir.at);
         vu.uMagnetAlong.value.copy(stir.along);
+        const hands = stir.hands.slice(0, HANDS);
+        vu.uHands.value = hands.length;
+        hands.forEach((hand, i) => {
+          vu.uHandAt.value[i].copy(hand.at);
+          vu.uHandAlong.value[i].copy(hand.along);
+          vu.uHandMove.value[i].copy(hand.velocity);
+        });
+        vu.uEddies.value = stir.eddies.length;
+        stir.eddies.forEach((e, i) => vu.uEddy.value[i].set(e.at.x, e.at.y, e.at.z, e.turn));
       } else {
         // No hand: the last stroke must not keep stirring or pulling (a recording passes none).
         vu.uStir.value.set(0, 0, 0);
         vu.uMagnet.value = vu.uRepel.value = 0;
+        vu.uHands.value = vu.uEddies.value = 0;
       }
       measureColours(time);
       du.tCdf.value = curve.texture;

@@ -35,10 +35,29 @@ const VIEWS = {
 const shortest = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 
 // onFree: the hand took the camera out of a held view.
-export function createView(canvas, onFree) {
+// stirs: whether fingers stir the smoke now, so they are not the camera's.
+export function createView(canvas, onFree, stirs = () => false) {
   const depth = new PerspectiveCamera(26, 1, 0.1, 100);
   const flat = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
   const rig = { theta: 0, phi: 0, zoom: 1, zoomTarget: 1, vTheta: 0, vPhi: 0 };
+  // The macro view: a long lens close to the glass, drifting around the smoke, with a focus that goes its own way
+  // ahead of and behind each move. It stays outside the sphere the light's maps cover, so the light is the same.
+  const close = new PerspectiveCamera(20, 1, 0.1, 100);
+  const macro = { on: false, t: 0, focus: 3 };
+  function drift() {
+    const t = macro.t;
+    const far = 3.25 + 0.4 * Math.sin(t * 0.23);
+    const theta = rig.theta + 0.55 * Math.sin(t * 0.13);
+    const phi = Math.min(Math.PI - 0.3, Math.max(0.3, rig.phi + 0.16 * Math.sin(t * 0.19 + 1)));
+    close.position.setFromSphericalCoords(far, phi, theta);
+    close.lookAt(0.32 * Math.sin(t * 0.17), 0.3 * Math.sin(t * 0.21 + 2), 0.32 * Math.cos(t * 0.15));
+    macro.focus = far - 0.3 + 0.42 * Math.sin(t * 0.31 + 0.7);
+    if (close.zoom !== rig.zoom) {
+      close.zoom = rig.zoom;
+      close.updateProjectionMatrix();
+    }
+  }
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
   let lens = 'flat';
   let drag = null;
   let held = null;
@@ -68,7 +87,7 @@ export function createView(canvas, onFree) {
     rig.vTheta = rig.vPhi = 0;
   };
   canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType !== 'mouse' && stirs())) return;
     if (e.pointerType !== 'mouse') fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     // Two fingers pinch: the turn stops where it is and the zoom follows the fingers' spread. A third
     // finger changes nothing.
@@ -156,7 +175,12 @@ export function createView(canvas, onFree) {
   }
 
   return {
-    get camera() { return lens === 'flat' ? flat : depth; },
+    get camera() { return macro.on ? close : lens === 'flat' ? flat : depth; },
+    // The macro view's focus (its distance from the camera), or null in any other.
+    get macro() { return macro.on ? macro : null; },
+    // Its own clock, so a loop can take it out and back.
+    get macroTime() { return macro.t; },
+    set macroTime(t) { macro.t = t; },
     get dragging() { return drag !== null; },
     // The wheel is turning (its events come every frame or so while it does), or two fingers pinch.
     get zooming() { return pinch !== null || performance.now() - wheelAt < 200; },
@@ -167,6 +191,7 @@ export function createView(canvas, onFree) {
     // Hold one of the views, or free the camera with any other name. instant: be there now, no glide.
     setView(name, instant = false) {
       held = VIEWS[name] ?? null;
+      macro.on = name === 'macro';
       rig.vTheta = rig.vPhi = 0;
       if (held && instant) Object.assign(rig, { theta: held.theta, phi: heldPhi() });
     },
@@ -185,6 +210,10 @@ export function createView(canvas, onFree) {
       rig.theta += ORIGINAL_CAMERA.rate * t;
     },
     update(dt, spin) {
+      if (macro.on) {
+        if (!still.matches) macro.t += dt; // with reduced motion it holds its place
+        spin = 0;
+      }
       if (held && !drag) {
         // Glide to the view the short way round. The spin rests while a view is held.
         const k = 1 - Math.exp(-dt * 5);
@@ -208,6 +237,7 @@ export function createView(canvas, onFree) {
         camera.position.setFromSphericalCoords(lens === 'depth' ? DISTANCE / rig.zoom : DISTANCE, rig.phi, rig.theta);
         camera.lookAt(0, 0, 0);
       }
+      if (macro.on) drift();
       if (flat.zoom !== rig.zoom) {
         flat.zoom = rig.zoom;
         flat.updateProjectionMatrix();
@@ -226,7 +256,9 @@ export function createView(canvas, onFree) {
       depth.fov = (2 * Math.atan(Math.tan((13 * Math.PI) / 180) * widen) * 180) / Math.PI;
       const half = ORIGINAL_CAMERA.halfHeight * widen;
       Object.assign(flat, { left: -half * aspect, right: half * aspect, top: half, bottom: -half });
-      for (const camera of [depth, flat]) {
+      close.aspect = aspect;
+      close.fov = (2 * Math.atan(Math.tan((10 * Math.PI) / 180) * widen) * 180) / Math.PI;
+      for (const camera of [depth, flat, close]) {
         camera.setViewOffset(width, height, offsetX, offsetY, width, height);
         camera.updateProjectionMatrix();
       }

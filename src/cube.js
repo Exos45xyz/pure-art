@@ -102,7 +102,7 @@ const fragmentShader = /* glsl */ `
     // the cube's middle sits mid-curve like the smoke, so it brightens and darkens with the light as
     // much as the smoke does: about 0.93 nearest the lamp, 0.66 at the middle, 0.42 at the far corner.
     // Your lights light them too, in their colours.
-    vec3 light = (vec3((0.12 + 0.94 * lampLight(vPoint)) * uLampLevel) + rigLight(vPoint, 0.0)) * uExposure * 0.75;
+    vec3 light = (vec3((0.12 + 0.94 * lampLight(vPoint)) * uLampLevel) + rigLight(vPoint, 0.0, vec3(0.0, 1.0, 0.0), 0.0)) * uExposure * 0.75;
     vec3 shade = 1.0 - exp(-light);
     shade = mix(shade, shade * shade * (3.0 - 2.0 * shade), 0.3);
     float a = clamp(core * seenThrough(vPoint) * uOpacity, 0.0, 1.0);
